@@ -6,8 +6,8 @@ All amounts are decimal strings of 1e18 base units; ratios and rates use 1e18 = 
 ## 1. Inspect a borrower's Troves
 
 1. `liquity_get_supported_deployments` — confirm Ethereum mainnet / V2 is supported.
-2. For each branch (`WETH`, `wstETH`, `rETH`): `liquity_get_wallet_troves` with the wallet and a `fromBlock` at or before the branch deployment.
-   - If `complete` is `false`, say the list may be missing Troves and retry with an earlier `fromBlock`; never present it as exhaustive.
+2. For each branch (`WETH`, `wstETH`, `rETH`): `liquity_get_wallet_troves` with the wallet (omit `fromBlock`: this uses no `eth_getLogs`, so it works on any RPC plan).
+   - If `complete` is `false`, say the list may be missing Troves (most likely zombie Troves) and, if the RPC plan allows wide `eth_getLogs` ranges, retry with a `fromBlock` at or before the branch deployment; never present it as exhaustive.
 3. For each Trove: `liquity_get_trove_health` (Trove, oracle price and MCR are read at one block).
 4. Report collateral ratio, liquidation price, interest rate and every warning (zombie, batch membership, fallback oracle, branch shutdown). Quote `provenance.blockNumber`.
 5. Do not call a position "safe" from one ratio; the ratio is a point-in-time figure at the protocol oracle price.

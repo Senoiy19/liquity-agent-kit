@@ -7,13 +7,15 @@ import { borrowerOperationsReadAbi } from "../abis/borrower-operations.js";
 import { erc721TransferEvent, troveNftReadAbi } from "../abis/trove-nft.js";
 import { priceFeedAbi } from "../abis/price-feed.js";
 import { stabilityPoolReadAbi } from "../abis/stability-pool.js";
+import { governanceReadAbi, lqtyStakingV1ReadAbi } from "../abis/governance.js";
 import { collateralRegistryReadAbi, multiTroveGetterAbi } from "../abis/multi-trove-getter.js";
 import { LiquityAgentKitError } from "../core/errors.js";
 import { parseBranchId, parseUint } from "../core/branches.js";
 import { collateralRatio, liquidationPrice, WAD } from "../core/math.js";
 import type {
   BranchId, BranchParameters, BranchPrice, PriceSource, ReadOptions, ReadResult, StabilityPoolDeposit,
-  StabilityPoolState, SortedTrovesPage, Trove, TroveHealth, TroveStatus, WalletTroves, WalletTroveDetails, TroveRedemptionPosition, BranchInterestRateAnalysis, InterestRateBucket
+  StabilityPoolState, SortedTrovesPage, Trove, TroveHealth, TroveStatus, WalletTroves, WalletTroveDetails, TroveRedemptionPosition, BranchInterestRateAnalysis, InterestRateBucket,
+  GovernanceState, InitiativeStates, InitiativeInfo, InitiativeStatusName, GovernancePosition
 } from "../core/types.js";
 
 function statusFromCode(code: number): TroveStatus {
@@ -399,8 +401,13 @@ export async function analyzeBranchInterestRates(
 }
 
 export interface WalletTrovesOptions extends ReadOptions {
-  /** First block to scan for TroveNFT transfers. Required: use a block at or before the branch was deployed. */
-  fromBlock: bigint;
+  /**
+   * First block to scan for TroveNFT transfers (use a block at or before the branch was deployed). When omitted, Troves
+   * are found without any eth_getLogs call by walking the sorted Trove list and checking ownerOf (see getWalletTrovesFromSortedList).
+   */
+  fromBlock?: bigint;
+  /** Sorted-list mode only: maximum listed Troves to check, default 2000, maximum 20000. */
+  maxScanTroves?: number;
   /** Blocks per eth_getLogs request. Lower it if your provider caps log ranges. Default 10_000. */
   maxBlockRange?: bigint;
   /** Upper bound on eth_getLogs requests; the call fails rather than silently truncating. Default 500. */
@@ -413,9 +420,10 @@ export interface WalletTrovesOptions extends ReadOptions {
  * finally against `balanceOf`. `complete` is true only when the reconciliation agrees.
  */
 export async function getWalletTroves(client: PublicClient, branch: BranchId, owner: Address, options: WalletTrovesOptions): Promise<ReadResult<WalletTroves>> {
+  if (options?.fromBlock === undefined) return getWalletTrovesFromSortedList(client, branch, owner, options);
   const b = parseBranchId(branch);
   const who = parseAddress(owner, "owner");
-  const fromBlock = parseUint(options?.fromBlock, "fromBlock");
+  const fromBlock = parseUint(options.fromBlock, "fromBlock");
   const range = options.maxBlockRange ?? 10_000n;
   const maxRequests = options.maxRequests ?? 500;
   if (range <= 0n || !Number.isSafeInteger(maxRequests) || maxRequests <= 0) throw new LiquityAgentKitError("INVALID_INPUT", "maxBlockRange must be positive and maxRequests must be a positive safe integer.");
@@ -462,8 +470,70 @@ export async function getWalletTroves(client: PublicClient, branch: BranchId, ow
   const warnings: string[] = [];
   if (!complete) warnings.push(`Found ${troves.length} open Troves but the NFT balance is ${nftBalance}. The scan is incomplete (try an earlier fromBlock); do not treat this list as exhaustive.`);
   if (troves.some((t) => t.status === "zombie")) warnings.push("At least one Trove is in Zombie status.");
-  return { data: { owner: who, branch: b, troves, nftBalance, complete, scannedFromBlock: fromBlock, scannedToBlock: blockNumber }, provenance: provenanceFor(pin, [nft, manager]), warnings };
+  return { data: { owner: who, branch: b, troves, nftBalance, complete, discovery: "transfer-logs", scannedFromBlock: fromBlock, scannedToBlock: blockNumber, scannedTroves: null }, provenance: provenanceFor(pin, [nft, manager]), warnings };
 }
+
+/**
+ * Finds a wallet's open Troves WITHOUT eth_getLogs, for RPC plans that cap log ranges. Reads balanceOf first (zero means
+ * nothing to find), then walks the on-chain sorted Trove list from the head and checks ownerOf for each listed Trove, plus
+ * the branch's pending zombie Trove, stopping as soon as as many Troves are found as the wallet's NFT balance.
+ * Fully redeemed ("zombie") Troves leave the sorted list, so they can be missed: `complete` is true only when the number
+ * found equals balanceOf, and the warning says which gap is likely when it does not.
+ */
+export async function getWalletTrovesFromSortedList(client: PublicClient, branch: BranchId, owner: Address, options?: ReadOptions & { maxScanTroves?: number }): Promise<ReadResult<WalletTroves>> {
+  const b = parseBranchId(branch);
+  const who = parseAddress(owner, "owner");
+  const maxScan = options?.maxScanTroves ?? 2_000;
+  if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 20_000) throw new LiquityAgentKitError("INVALID_INPUT", "maxScanTroves must be an integer between 1 and 20000.");
+  const pin = await pinBlock(client, options);
+  const { blockNumber } = pin;
+  const dep = getBranchDeployment(b);
+  const nft = getAddress(dep.contracts.troveNFT);
+  const manager = getAddress(dep.contracts.troveManager);
+  const nftBalance = await rpc("TroveNFT balanceOf", () => client.readContract({ address: nft, abi: troveNftReadAbi, functionName: "balanceOf", args: [who], blockNumber }));
+  const contracts: Address[] = [nft];
+  const troves: WalletTroves["troves"] = [];
+  let scanned = 0n;
+  let reachedEnd = false;
+  if (nftBalance === 0n) reachedEnd = true;
+  else {
+    const isOwned = async (id: bigint) => (await rpc(`ownerOf ${id}`, () => client.readContract({ address: nft, abi: troveNftReadAbi, functionName: "ownerOf", args: [id], blockNumber }))).toLowerCase() === who.toLowerCase();
+    contracts.push(manager);
+    const zombieId = await rpc(`lastZombieTroveId for ${b}`, () => client.readContract({ address: manager, abi: troveManagerReadAbi, functionName: "lastZombieTroveId", blockNumber }));
+    if (zombieId !== 0n && await isOwned(zombieId)) {
+      const status = statusFromCode(Number(await rpc(`Trove status ${zombieId}`, () => client.readContract({ address: manager, abi: troveManagerReadAbi, functionName: "getTroveStatus", args: [zombieId], blockNumber }))));
+      if (status === "active" || status === "zombie") troves.push({ id: zombieId, status });
+    }
+    const resolved = await resolveCollateralIndex(client, pin, b);
+    contracts.push(resolved.registry, resolved.getter);
+    const PAGE = 500n, OWNER_CONCURRENCY = 16;
+    let start = 0n;
+    while (scanned < BigInt(maxScan) && BigInt(troves.length) < nftBalance) {
+      const requested = BigInt(maxScan) - scanned < PAGE ? BigInt(maxScan) - scanned : PAGE;
+      const page = await readSortedTrovesPageAtPin(client, pin, b, start, requested, resolved);
+      const ids = page.data.troves.map((t) => t.id);
+      for (let i = 0; i < ids.length; i += OWNER_CONCURRENCY) {
+        const chunk = ids.slice(i, i + OWNER_CONCURRENCY);
+        const flags = await Promise.all(chunk.map(isOwned));
+        chunk.forEach((id, j) => { if (flags[j]) troves.push({ id, status: "active" }); });
+      }
+      scanned += BigInt(ids.length);
+      if (ids.length < Number(requested)) { reachedEnd = true; break; }
+      start += BigInt(ids.length);
+    }
+  }
+  troves.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  const complete = BigInt(troves.length) === nftBalance;
+  const warnings: string[] = [];
+  if (!complete) {
+    warnings.push(reachedEnd
+      ? `Found ${troves.length} open Troves but the NFT balance is ${nftBalance} after walking the whole sorted list. The missing Troves are most likely zombie Troves (fully redeemed Troves leave the sorted list); only the transfer-log mode (pass fromBlock, on an RPC plan that allows wide eth_getLogs ranges) can find those. Do not treat this list as exhaustive.`
+      : `Found ${troves.length} open Troves but the NFT balance is ${nftBalance}; stopped after checking ${scanned} listed Troves (maxScanTroves=${maxScan}). Raise maxScanTroves (max 20000) or pass fromBlock to use the transfer-log mode. Do not treat this list as exhaustive.`);
+  }
+  if (troves.some((t) => t.status === "zombie")) warnings.push("At least one Trove is in Zombie status.");
+  return { data: { owner: who, branch: b, troves, nftBalance, complete, discovery: "sorted-list", scannedFromBlock: null, scannedToBlock: blockNumber, scannedTroves: scanned }, provenance: provenanceFor(pin, contracts), warnings };
+}
+
 
 export interface WalletTroveDetailsOptions extends WalletTrovesOptions {
   /** Maximum Troves to hydrate (1-100). Default 25. Discovery is unaffected; only hydration is capped. */
@@ -498,7 +568,7 @@ export async function getWalletTroveDetails(client: PublicClient, branch: Branch
   const detailsComplete = targets.length === found.data.troves.length;
   if (!detailsComplete) warnings.push(`Hydrated ${targets.length} of ${found.data.troves.length} discovered Troves (maxTroves cap). Raise maxTroves (max 100) to see the rest.`);
   return {
-    data: { owner: who, branch: b, discoveredCount: BigInt(found.data.troves.length), nftBalance: found.data.nftBalance, discoveryComplete: found.data.complete, detailsComplete, troves, scannedFromBlock: found.data.scannedFromBlock, scannedToBlock: found.data.scannedToBlock },
+    data: { owner: who, branch: b, discoveredCount: BigInt(found.data.troves.length), nftBalance: found.data.nftBalance, discoveryComplete: found.data.complete, detailsComplete, troves, discovery: found.data.discovery, scannedFromBlock: found.data.scannedFromBlock, scannedToBlock: found.data.scannedToBlock },
     provenance: provenanceFor(pin, contracts), warnings
   };
 }
@@ -517,5 +587,129 @@ export async function getTroveHealth(client: PublicClient, branch: BranchId, tro
     data: { trove: t.data, price: p.data, mcr: params.data.mcr, collateralRatio: ratio, liquidationPrice: liq, isBelowMcr: ratio !== null && ratio < params.data.mcr },
     provenance: provenanceFor(pin, [...t.contracts, ...p.contracts, ...params.contracts]),
     warnings
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// V2 governance and LQTY staking (read-only; no event logs, so everything works on free RPC tiers)
+// ---------------------------------------------------------------------------------------------------------------------
+
+const governanceAddress = (): Address => getAddress(LIQUITY_V2_MAINNET.shared.governance.address);
+function initiativeStatusFromCode(code: number): InitiativeStatusName {
+  // IGovernance.InitiativeStatus: NONEXISTENT, WARM_UP, SKIP, CLAIMABLE, CLAIMED, UNREGISTERABLE, DISABLED.
+  return (["nonexistent", "warmUp", "skip", "claimable", "claimed", "unregisterable", "disabled"] as const)[code] ?? "unknown";
+}
+const govRead = <T>(what: string, run: () => Promise<T>) => rpc(`Governance ${what}`, run);
+
+/** Epoch timing, vote totals, thresholds and parameters of Liquity V2 Governance, plus V1 LQTY staked, at one block. */
+export async function getGovernanceState(client: PublicClient, options?: ReadOptions): Promise<ReadResult<GovernanceState>> {
+  const pin = await pinBlock(client, options);
+  const { blockNumber } = pin;
+  const address = governanceAddress();
+  const read = <N extends string>(functionName: N) => govRead(functionName, () => client.readContract({ address, abi: governanceReadAbi, functionName: functionName as never, blockNumber }) as Promise<never>) as Promise<any>;
+  const [epoch, epochStart, secondsWithinEpoch, epochDuration, votingCutoff, votingThreshold, boldAccrued, lqtyToken, boldToken, stakingV1,
+    minClaim, minAccrual, registrationFee, registrationThresholdFactor, unregistrationThresholdFactor, unregistrationAfterEpochs, votingThresholdFactor, totals] = await Promise.all([
+    read("epoch"), read("epochStart"), read("secondsWithinEpoch"), read("EPOCH_DURATION"), read("EPOCH_VOTING_CUTOFF"), read("getLatestVotingThreshold"), read("boldAccrued"),
+    read("lqty"), read("bold"), read("stakingV1"), read("MIN_CLAIM"), read("MIN_ACCRUAL"), read("REGISTRATION_FEE"), read("REGISTRATION_THRESHOLD_FACTOR"),
+    read("UNREGISTRATION_THRESHOLD_FACTOR"), read("UNREGISTRATION_AFTER_EPOCHS"), read("VOTING_THRESHOLD_FACTOR"), read("getTotalVotesAndState")
+  ]) as [bigint, bigint, bigint, bigint, bigint, bigint, bigint, Address, Address, Address, bigint, bigint, bigint, bigint, bigint, bigint, bigint,
+    readonly [{ votes: bigint; forEpoch: bigint }, { countedVoteLQTY: bigint; countedVoteOffset: bigint }, boolean]];
+  const [snapshot, state, shouldUpdate] = totals;
+  const stakingAddress = getAddress(stakingV1);
+  const totalLQTYStakedV1 = await govRead("V1 totalLQTYStaked", () => client.readContract({ address: stakingAddress, abi: lqtyStakingV1ReadAbi, functionName: "totalLQTYStaked", blockNumber }));
+  const warnings: string[] = [];
+  if (getAddress(boldToken) !== getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address)) warnings.push(`Governance reports BOLD at ${boldToken}, which differs from the kit's BOLD address ${LIQUITY_V2_MAINNET.shared.boldToken.address}. Do not trust governance figures until this is explained.`);
+  if (shouldUpdate) warnings.push("The on-chain vote snapshot has not been refreshed for the current epoch; totalVotes is the most recent snapshot value as returned by getTotalVotesAndState.");
+  return {
+    data: {
+      governance: address, lqtyToken: getAddress(lqtyToken), boldToken: getAddress(boldToken), stakingV1: stakingAddress,
+      epoch, epochStart, secondsWithinEpoch, secondsUntilNextEpoch: epochDuration > secondsWithinEpoch ? epochDuration - secondsWithinEpoch : 0n,
+      epochDuration, votingCutoff, upvotesOpen: secondsWithinEpoch <= votingCutoff,
+      totalVotes: snapshot.votes, totalVotesForEpoch: snapshot.forEpoch, countedVoteLQTY: state.countedVoteLQTY, votingThreshold, boldAccrued, totalLQTYStakedV1,
+      config: { minClaim, minAccrual, registrationFee, registrationThresholdFactor, unregistrationThresholdFactor, unregistrationAfterEpochs, votingThresholdFactor }
+    },
+    provenance: provenanceFor(pin, [address, stakingAddress]), warnings
+  };
+}
+
+/**
+ * State of up to 25 initiatives given by address. The Governance contract keeps no on-chain list of initiatives (registration
+ * is a mapping, listed only in events), so addresses must be supplied; this keeps the read free of eth_getLogs.
+ */
+export async function getInitiativeStates(client: PublicClient, initiatives: readonly Address[], options?: ReadOptions): Promise<ReadResult<InitiativeStates>> {
+  if (!Array.isArray(initiatives) || initiatives.length === 0 || initiatives.length > 25) throw new LiquityAgentKitError("INVALID_INPUT", "Provide between 1 and 25 initiative addresses.");
+  const unique = [...new Map(initiatives.map((a) => { const x = parseAddress(a, "initiative"); return [x.toLowerCase(), x] as const; })).values()];
+  const pin = await pinBlock(client, options);
+  const { blockNumber } = pin;
+  const address = governanceAddress();
+  const [epoch, threshold, totals] = await Promise.all([
+    govRead("epoch", () => client.readContract({ address, abi: governanceReadAbi, functionName: "epoch", blockNumber })),
+    govRead("getLatestVotingThreshold", () => client.readContract({ address, abi: governanceReadAbi, functionName: "getLatestVotingThreshold", blockNumber })),
+    govRead("getTotalVotesAndState", () => client.readContract({ address, abi: governanceReadAbi, functionName: "getTotalVotesAndState", blockNumber }))
+  ]);
+  const [snapshot] = totals;
+  const infos: InitiativeInfo[] = [];
+  const CONCURRENCY = 5;
+  for (let i = 0; i < unique.length; i += CONCURRENCY) {
+    const batch = await Promise.all(unique.slice(i, i + CONCURRENCY).map(async (initiative): Promise<InitiativeInfo> => {
+      const [registeredAtEpoch, snap] = await Promise.all([
+        govRead(`registeredInitiatives ${initiative}`, () => client.readContract({ address, abi: governanceReadAbi, functionName: "registeredInitiatives", args: [initiative], blockNumber })),
+        govRead(`getInitiativeSnapshotAndState ${initiative}`, () => client.readContract({ address, abi: governanceReadAbi, functionName: "getInitiativeSnapshotAndState", args: [initiative], blockNumber }))
+      ]);
+      const [initiativeSnapshot, initiativeState] = snap;
+      const [status, lastEpochClaim, claimableAmount] = await govRead(`getInitiativeState ${initiative}`, () => client.readContract({
+        address, abi: governanceReadAbi, functionName: "getInitiativeState", args: [initiative, snapshot, initiativeSnapshot, initiativeState], blockNumber }));
+      return {
+        initiative, registered: registeredAtEpoch !== 0n, registeredAtEpoch, status: initiativeStatusFromCode(Number(status)), lastEpochClaim, claimableBold: claimableAmount,
+        snapshotVotes: initiativeSnapshot.votes, snapshotVetos: initiativeSnapshot.vetos, snapshotForEpoch: initiativeSnapshot.forEpoch, lastCountedEpoch: initiativeSnapshot.lastCountedEpoch,
+        currentVoteLQTY: initiativeState.voteLQTY, currentVetoLQTY: initiativeState.vetoLQTY
+      };
+    }));
+    infos.push(...batch);
+  }
+  const warnings: string[] = [];
+  const unknown = infos.filter((x) => x.status === "nonexistent").map((x) => x.initiative);
+  if (unknown.length) warnings.push(`Not registered with Governance (status nonexistent): ${unknown.join(", ")}. Check the addresses; initiatives can only be found by address or from registration events.`);
+  return { data: { epoch, votingThreshold: threshold, totalVotes: snapshot.votes, initiatives: infos }, provenance: provenanceFor(pin, [address]), warnings };
+}
+
+/** A wallet's LQTY staking and governance position: UserProxy, staked LQTY, pending V1 rewards, allocation and voting power. */
+export async function getGovernancePosition(client: PublicClient, owner: Address, options?: ReadOptions & { initiatives?: readonly Address[] }): Promise<ReadResult<GovernancePosition>> {
+  const who = parseAddress(owner, "owner");
+  const initiatives = options?.initiatives ?? [];
+  if (initiatives.length > 25) throw new LiquityAgentKitError("INVALID_INPUT", "Provide at most 25 initiative addresses.");
+  const list = [...new Map(initiatives.map((a) => { const x = parseAddress(a, "initiative"); return [x.toLowerCase(), x] as const; })).values()];
+  const pin = await pinBlock(client, options);
+  const { blockNumber } = pin;
+  const address = governanceAddress();
+  const [userProxyRaw, userState, stakingRaw] = await Promise.all([
+    govRead("deriveUserProxyAddress", () => client.readContract({ address, abi: governanceReadAbi, functionName: "deriveUserProxyAddress", args: [who], blockNumber })),
+    govRead("userStates", () => client.readContract({ address, abi: governanceReadAbi, functionName: "userStates", args: [who], blockNumber })),
+    govRead("stakingV1", () => client.readContract({ address, abi: governanceReadAbi, functionName: "stakingV1", blockNumber }))
+  ]);
+  const userProxy = getAddress(userProxyRaw);
+  const stakingV1 = getAddress(stakingRaw);
+  const [unallocatedLQTY, unallocatedOffset, allocatedLQTY, allocatedOffset] = userState;
+  const timestamp = pin.block.timestamp;
+  const [code, staked, pendingLusd, pendingEth, unallocatedVotingPower, allocatedVotingPower] = await Promise.all([
+    rpc("UserProxy code", () => client.getCode({ address: userProxy, blockNumber })),
+    govRead("V1 stakes", () => client.readContract({ address: stakingV1, abi: lqtyStakingV1ReadAbi, functionName: "stakes", args: [userProxy], blockNumber })),
+    govRead("V1 getPendingLUSDGain", () => client.readContract({ address: stakingV1, abi: lqtyStakingV1ReadAbi, functionName: "getPendingLUSDGain", args: [userProxy], blockNumber })),
+    govRead("V1 getPendingETHGain", () => client.readContract({ address: stakingV1, abi: lqtyStakingV1ReadAbi, functionName: "getPendingETHGain", args: [userProxy], blockNumber })),
+    govRead("lqtyToVotes (unallocated)", () => client.readContract({ address, abi: governanceReadAbi, functionName: "lqtyToVotes", args: [unallocatedLQTY, timestamp, unallocatedOffset], blockNumber })),
+    govRead("lqtyToVotes (allocated)", () => client.readContract({ address, abi: governanceReadAbi, functionName: "lqtyToVotes", args: [allocatedLQTY, timestamp, allocatedOffset], blockNumber }))
+  ]);
+  const allocations: GovernancePosition["allocations"] = [];
+  for (const initiative of list) {
+    const [voteLQTY, , vetoLQTY, , atEpoch] = await govRead(`lqtyAllocatedByUserToInitiative ${initiative}`, () => client.readContract({ address, abi: governanceReadAbi, functionName: "lqtyAllocatedByUserToInitiative", args: [who, initiative], blockNumber }));
+    allocations.push({ initiative, voteLQTY, vetoLQTY, atEpoch });
+  }
+  const userProxyDeployed = code !== undefined && code !== "0x";
+  const warnings: string[] = [];
+  if (!userProxyDeployed) warnings.push("This wallet has no Governance UserProxy yet, so it has never staked LQTY through V2 Governance; staked and allocated amounts are zero.");
+  else if (staked !== unallocatedLQTY + allocatedLQTY) warnings.push(`Staked LQTY in V1 staking (${staked}) differs from Governance's unallocated + allocated LQTY (${unallocatedLQTY + allocatedLQTY}); the position may be mid-update.`);
+  return {
+    data: { owner: who, userProxy, userProxyDeployed, stakedLQTY: staked, pendingLusdGain: pendingLusd, pendingEthGain: pendingEth, unallocatedLQTY, allocatedLQTY, unallocatedVotingPower, allocatedVotingPower, allocations },
+    provenance: provenanceFor(pin, [address, stakingV1]), warnings
   };
 }

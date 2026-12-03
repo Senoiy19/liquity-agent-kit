@@ -1,12 +1,12 @@
 {
   "name": "liquity-agent-kit",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "private": true,
   "description": "Read-only TypeScript integration toolkit for Liquity V2 agents",
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=20.11"
+    "node": ">=22.12"
   },
   "scripts": {
     "build": "tsc -b",
@@ -15,6 +15,7 @@
     "typecheck": "tsc -p tsconfig.typecheck.json",
     "catalog": "tsx scripts/generate-catalog.ts",
     "smoke": "tsx scripts/smoke.ts",
+    "doctor": "tsx scripts/doctor.ts",
     "check": "npm run typecheck && vitest run",
     "abi:extract": "tsx scripts/extract-upstream-signatures.ts",
     "live:redemption": "tsx scripts/live-redemption.ts",
@@ -28,7 +29,7 @@
     "@types/node": "^22.15.30",
     "tsx": "^4.23.15",
     "typescript": "^5.8.3",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   },
   "repository": {
     "type": "git",
@@ -37,5 +38,8 @@
   "bugs": {
     "url": "https://github.com/Senoiy19/liquity-agent-kit/issues"
   },
-  "homepage": "https://github.com/Senoiy19/liquity-agent-kit#readme"
+  "homepage": "https://github.com/Senoiy19/liquity-agent-kit#readme",
+  "overrides": {
+    "ws": "^8.23.1"
+  }
 }

@@ -2,7 +2,7 @@
 
 **A developer toolkit for building AI agents and applications that understand and integrate with Liquity.**
 
-> Status: v0.3.5, read-only. Typed viem readers, a pinned deployment manifest, deterministic math, 16 agent tools and a stdio MCP server, covered by 100+ tests against a mock JSON-RPC node. `npm run smoke` and `npm run live:redemption` have passed against Ethereum mainnet. Not yet exercised live: the pending-zombie-Trove and below-100%-ICR redemption paths (no branch had either at test time). Not audited.
+> Status: v0.4.0, read-only. Typed viem readers, a pinned deployment manifest, deterministic math, 21 agent tools and a stdio MCP server, covered by 140 tests against a mock JSON-RPC node. Verified live on Ethereum mainnet (Alchemy Free): `npm run smoke` (contracts, core reads, governance and staking reads, sampled branch history), `npm run doctor`, `npm run live:redemption`, and the log-free wallet Trove lookup (one wallet, WETH: found its Trove, `complete: true`). **Not yet exercised live:** Trove history, wallets with zombie Troves, and the pending-zombie and below-100%-ICR redemption paths. Not audited.
 >
 > **Unofficial.** This project is not published by, affiliated with or endorsed by Liquity. Outputs are point-in-time reads, not financial advice or redemption forecasts; verify anything you rely on.
 
@@ -50,14 +50,14 @@ A single package for now (`liquity-agent-kit`); the modules below are directorie
 | BOLD token and branch parameters | Done |
 | Trove by ID, Trove health (ratio, liquidation price) | Done |
 | Oracle price with fallback detection | Done |
-| Wallet-owned Troves | Done (bounded log scan, owner/status reconciliation, completeness check; needs `fromBlock`) |
+| Wallet-owned Troves | Done (default log-free mode: sorted-list walk + `ownerOf`, completeness checked against `balanceOf`; optional `fromBlock` transfer-log scan that also finds zombie Troves) |
 | Sorted Trove pages | Done (`MultiTroveGetter`, on-chain collateral-index resolution, bounded page reads) |
 | Stability Pool state and account deposits | Done |
 | Collateral ratio, liquidation price, simple interest | Done |
 | JSON Schemas + executable tools | Done (`executeTool`, `schemas/capability-catalog.json`) |
 | MCP adapter | Done (`npm run mcp`; see below) |
 | Write planning | Not started |
-| Live mainnet validation | **Partial** — `npm run smoke`, `npm run live:redemption` `liquity_get_trove_health`, `liquity_analyze_branch_interest_rates` and `liquity_get_trove_redemption_position` pass live, including calls made by an agent app (Claude Desktop) through the MCP server; wallet-Trove scan (needs a wide-`eth_getLogs` RPC) not yet verified live |
+| Live mainnet validation | **Partial** — `npm run smoke`, `npm run live:redemption` `liquity_get_trove_health`, `liquity_analyze_branch_interest_rates` and `liquity_get_trove_redemption_position` pass live, including calls made by an agent app (Claude Desktop) through the MCP server; wallet-Trove discovery not yet verified live (log-free default mode is mock-tested only; log mode needs a wide-`eth_getLogs` RPC) |
 
 ### Running the MCP server
 
@@ -70,7 +70,7 @@ Configure an MCP client to launch that command (stdio) from the project folder. 
 
 ## Quick start: use it from an AI agent (no coding)
 
-You need Node.js 20.11+ and an Ethereum mainnet RPC URL (a free Alchemy or similar key is enough for most tools; see the wallet-scan note under Known issues).
+You need Node.js 22.12+ and an Ethereum mainnet RPC URL (a free Alchemy or similar key is enough for most tools; see the wallet-scan note under Known issues).
 
 1. Download this repo (Code → Download ZIP), unzip it, open a terminal in the folder and run `npm ci`.
 2. Tell your MCP-capable agent app to launch the server. Use full paths to your own folder.
@@ -114,6 +114,10 @@ Without `ETH_RPC_URL` only the four calculation and discovery tools are offered.
 
 See [the product specification](docs/PRODUCT_SPEC.md), [architecture](docs/ARCHITECTURE.md), [roadmap](ROADMAP.md) and [implementation status](docs/IMPLEMENTATION_STATUS.md).
 
+## Check your RPC: `npm run doctor`
+
+With `ETH_RPC_URL` set, `npm run doctor` tests what your RPC plan allows (wide `eth_getLogs`, old-state reads), says which tools will work, and prints a Claude Desktop config for this folder. It never prints your RPC URL.
+
 ## Install and check
 
 ```bash
@@ -125,7 +129,7 @@ npm run abi:extract -- /path/to/liquity-bold   # regenerate test/fixtures/upstre
 ETH_RPC_URL=https://... npm run smoke   # live checks: contract code at every registry address, readers, oracle
 ```
 
-Requires Node >= 20.11.
+Requires Node >= 22.12.
 
 ## Use it as a library
 
@@ -135,10 +139,11 @@ import { createLiquityClient, getTroveHealth, getWalletTroves, getSortedTrovesPa
 const client = createLiquityClient({ rpcUrl: process.env.ETH_RPC_URL! });
 
 // Trove IDs are 256-bit hashes (not small integers). Find yours with getWalletTroves or the Liquity app.
-// fromBlock must be at or before the branch was deployed; look the deployment block up on a block explorer.
-const DEPLOYMENT_BLOCK = 0n; // placeholder: 0n is correct but slow, and most providers cap log ranges
-const owned = await getWalletTroves(client, "WETH", "0xYourWallet...", { fromBlock: DEPLOYMENT_BLOCK, maxBlockRange: 10_000n, maxRequests: 5_000 });
+// Default: no eth_getLogs. Reads balanceOf, then walks the sorted Trove list checking ownerOf (works on any RPC plan).
+const owned = await getWalletTroves(client, "WETH", "0xYourWallet...", {});
 if (!owned.data.complete) console.warn("list may be incomplete", owned.warnings);
+// Optional: pass { fromBlock, maxBlockRange, maxRequests } to scan transfer logs instead. That also finds zombie Troves
+// but needs a provider that allows wide eth_getLogs ranges, and fromBlock must be at or before the branch deployment.
 
 const health = await getTroveHealth(client, "WETH", owned.data.troves[0]!.id);
 const page = await getSortedTrovesPage(client, "WETH", 0n, 50n);
@@ -175,17 +180,22 @@ All integers cross the tool boundary as decimal strings. Inputs are validated ag
 | `liquity_get_wallet_troves` | read | Open Troves for a wallet on a branch |
 | `liquity_get_wallet_trove_details` | read | Discover and hydrate a wallet’s Troves with debt, collateral, rate and batch data |
 | `liquity_get_sorted_troves_page` | read | Bounded page from the protocol-sorted Trove list, including batch metadata |
+| `liquity_get_governance_state` | read | V2 Governance epoch timing, vote totals, thresholds, config, V1 LQTY staked (no logs) |
+| `liquity_get_initiative_states` | read | Status, claimable BOLD and votes for up to 25 initiatives you name (no logs) |
+| `liquity_get_governance_position` | read | A wallet's UserProxy, staked LQTY, pending V1 rewards, allocations and voting power (no logs) |
+| `liquity_get_branch_history` | read | Sampled price, debt, collateral, total collateral ratio and Stability Pool deposits over past days (no logs) |
+| `liquity_get_trove_history` | read | Sampled collateral, debt, rate and health of one Trove over past days (no logs) |
 | `liquity_calculate_trove_metrics` | compute | Ratio and liquidation price from supplied numbers |
 | `liquity_estimate_simple_interest` | compute | Simple-interest estimate (assumptions returned) |
 
 ## Known limits
 
 - **ABIs are machine-checked against upstream source, not generated from it.** `npm run abi:extract -- <bold checkout>` parses the pinned `liquity/bold` Solidity into a signature fixture, and `test/abi-drift.test.ts` compares every function in the hand-written ABIs (types, tuple layout, mutability) to it. Regenerate the fixture whenever `sourceCommit` changes.
-- **Live validation is partial.** `npm run smoke` and `npm run live:redemption` pass against Ethereum mainnet (see `docs/IMPLEMENTATION_STATUS.md`). Not yet run live: the wallet-Trove log scan (blocked by a Free-tier RPC log-range cap), and any state with a pending zombie Trove or a Trove below 100% ICR (those paths are verified against a mock JSON-RPC node only; the mock uses the same ABIs as the code, so ABI drift is guarded separately by `test/abi-drift.test.ts`, which compares against upstream Solidity at the pinned commit, not the deployed bytecode).
+- **Live validation is partial.** `npm run smoke` and `npm run live:redemption` pass against Ethereum mainnet (see `docs/IMPLEMENTATION_STATUS.md`). Not yet run live: the wallet-Trove discovery (the log-free default mode is new and mock-tested only; the log mode is blocked by a Free-tier RPC log-range cap), and any state with a pending zombie Trove or a Trove below 100% ICR (those paths are verified against a mock JSON-RPC node only; the mock uses the same ABIs as the code, so ABI drift is guarded separately by `test/abi-drift.test.ts`, which compares against upstream Solidity at the pinned commit, not the deployed bytecode).
 - **Upstream `main` may be ahead of what is deployed.** The pinned commit is the manifest's source, not a guarantee of the deployed bytecode.
 - **Oracle price is a simulation.** `PriceFeed.fetchPrice` is state-changing upstream; the kit calls it with `eth_call` only. If your RPC provider rejects simulating it, the price tools fail rather than substituting another source.
 - **Sorted Trove pages are bounded.** `liquity_get_sorted_troves_page` reads at most 500 entries per call. It resolves the branch collateral index from the on-chain CollateralRegistry at the same pinned block. The contract-native signed index is returned; consumers should use `nextStartIndex` rather than guessing pagination semantics.
-- **Wallet discovery is log-based.** It depends on `eth_getLogs` range limits of your provider and on a correct `fromBlock`; it reports `complete: false` when the NFT balance disagrees with what was found.
+- **Wallet discovery has two modes.** The default walks the sorted Trove list and checks `ownerOf` (no `eth_getLogs`, so it works on any RPC plan), but fully redeemed zombie Troves leave that list and can be missed. The optional `fromBlock` mode scans transfer logs and finds them too, but depends on your provider's `eth_getLogs` range limits. Both report `complete: false` when the NFT balance disagrees with what was found.
 - **Estimates are estimates.** Interest is simple, excludes batch and upfront fees; collateral ratio is point-in-time at the protocol oracle price.
 - No writes, wallet clients, keys, signing or transaction submission, and none planned before Phase 4.
 
@@ -202,6 +212,6 @@ See `SOURCE_NOTES.md` for provenance.
 
 ## Known issues
 
-- `npm audit` reports 3 findings (1 moderate, 2 critical) in the **dev-only** test tooling (`vitest`, `@vitest/mocker`, `tinypool`). They do not ship in the library or the MCP server. The suggested fix is vitest 5, which requires Node 22.12 or newer, so it was not applied here (the kit supports Node 20.11+); an attempt to move to a 4.x release failed in this environment with an npm error and was not pursued further.
+- `npm audit` reports **0 vulnerabilities** (checked 2026-12-03). Two fixes were needed: `cross-spawn` was updated to 7.1.2 (command injection on Windows), and `ws` is forced to 8.23.1 through an `overrides` entry in `package.json` because `viem` pins the vulnerable 8.21.0 (the kit uses HTTP only, never WebSockets, but the override removes the finding). `vitest` was upgraded to 5.x (the fix for `tinypool` and `@vitest/mocker`), which is why Node 22.12+ is now required. Re-run `npm audit` before relying on this; advisories change.
 - The redemption-position tools describe the **current branch queue only**. They do not model cross-branch routing, redemption fees or future state changes.
-- `liquity_get_wallet_troves` finds Troves by scanning `eth_getLogs`. Some RPC plans (notably free tiers) cap the block range or result size of a log query, which makes a wide scan fail. Errors now include the provider's reason. Confirmed live: Alchemy's **Free tier allows only 10 blocks per `eth_getLogs` request**, so wallet discovery over a wide range cannot run on that plan (it needs a paid plan or a provider with wider log ranges). Start `fromBlock` close to when the Trove was opened, lower `maxBlockRange` to what your plan allows, or use a provider that permits wide log ranges.
+- The `fromBlock` (transfer-log) mode of `liquity_get_wallet_troves` needs an RPC that allows wide `eth_getLogs` ranges. Confirmed live: Alchemy's **Free tier allows only 10 blocks per `eth_getLogs` request**, so that mode cannot run there; errors now include the provider's reason. The default mode needs no logs and is meant for such plans. It is new and has been verified against the mock chain only, not yet live.

@@ -9,7 +9,7 @@
 - [x] Verify deployment addresses (32/32 match upstream manifest) and ABI signatures (hand-checked against upstream interfaces) from the pinned commit.
 - [x] Machine-check hand-written ABI fragments against the pinned upstream Solidity (`abi:extract` + `test/abi-drift.test.ts`).
 - [ ] Generate ABIs from compiled upstream artifacts instead of hand-written fragments (stronger than signature parsing; needs the Foundry toolchain).
-- [x] Node >= 20.11 (run locally on Node 22; no CI configured yet), TypeScript ^5.8.
+- [x] Node >= 22.12 (required by vitest 5; no CI configured yet), TypeScript ^5.8.
 
 ## Phase 1 — Core and EVM foundation
 
@@ -29,7 +29,7 @@
 - [x] Add deterministic health and simple-interest calculations.
 - [x] Live mainnet validation (`npm run smoke`, `npm run live:redemption`) passes.
 - [x] Live check of `liquity_get_trove_health` on a real Trove (matches hand calculation).
-- [ ] **Release gate remainder:** live check of `liquity_get_wallet_troves` on a real wallet (needs an RPC plan that allows wide `eth_getLogs` ranges).
+- [ ] **Release gate remainder:** live check of `liquity_get_wallet_troves` on a real wallet (default log-free mode; works on Free-tier RPC plans).
 - [x] Bounded sorted-Trove pages via `MultiTroveGetter`, with collateral index resolved from the on-chain registry.
 - [ ] Debt-in-front and rate-distribution reads.
 
@@ -61,3 +61,13 @@ A capability is not marked supported until it has unit tests, mocked integration
 
 - Run the existing mainnet smoke checks and add live redemption-position/rate-analysis checks against a configured Ethereum RPC.
 - Do not treat branch-local debt ahead as a forecast of the amount that will be redeemed; branch routing and transaction-time eligibility remain external factors.
+
+## Free MCP ecosystem (in progress)
+
+Rule: no feature may require a paid RPC plan or wide `eth_getLogs`; where a free tier cannot serve a query, the tool degrades and says so.
+
+- [x] Phase 1 — V2 governance and LQTY staking reads (state, initiatives by address, wallet position). Mock-tested; live smoke pending.
+- [x] Phase 2 — `npm run doctor`: probes the RPC for log range and archive support, prints a ready Claude Desktop config. Mock-tested; live run pending.
+- [x] Phase 3 (first part) — sampled, block-pinned branch and Trove history, no log scans. Mock-tested; live smoke pending. Governance and Stability Pool history to follow.
+- [ ] Phase 4 — unsigned transaction plans (Stability Pool first; never signs, fixed allowlist, eth_call simulation).
+- [ ] Phase 5 — hosted HTTP server design, MCP prompts, CI.

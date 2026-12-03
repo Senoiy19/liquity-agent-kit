@@ -7,7 +7,7 @@ export function buildCapabilityCatalog() {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: "Liquity Agent Kit capability catalog",
     description: "Generated from src/agent-tools/tools.ts. Every entry is implemented; do not edit by hand (npm run catalog).",
-    version: "0.3.5",
+    version: "0.4.0",
     protocolScope: ["Liquity V2"],
     initialNetwork: { name: "Ethereum Mainnet", chainId: 1 },
     upstreamSourceCommit: LIQUITY_V2_MAINNET.sourceCommit,

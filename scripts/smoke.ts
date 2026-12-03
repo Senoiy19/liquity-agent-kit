@@ -4,7 +4,7 @@
  * Confirms every address in the registry has contract code and that each branch's readers return sane values.
  */
 import { getAddress } from "viem";
-import { BRANCH_IDS, createLiquityClient, getBoldTokenInfo, getBranchParameters, getBranchPrice, getSortedTrovesPage, getStabilityPoolState, getTroveRedemptionPosition, LIQUITY_V2_MAINNET } from "../src/index.js";
+import { BRANCH_IDS, createLiquityClient, getBoldTokenInfo, getBranchParameters, getBranchHistory, getBranchPrice, getGovernancePosition, getGovernanceState, getSortedTrovesPage, getStabilityPoolState, getTroveRedemptionPosition, LIQUITY_V2_MAINNET } from "../src/index.js";
 
 const rpcUrl = process.env.ETH_RPC_URL;
 if (!rpcUrl) { console.error("Set ETH_RPC_URL."); process.exit(2); }
@@ -44,6 +44,27 @@ for (const branch of BRANCH_IDS) {
     check(pos.data.rank === 1n && pos.data.debtAhead === 0n, `${branch} tail Trove is first in the redemption queue`, `id=${tailTrove.id}`);
   } else {
     console.log(`SKIP  ${branch} ordering checks (fewer than 2 Troves in list)`);
+  }
+}
+// Governance (docs-sourced address; reads only, no logs): proves the address, ABI and block-pinned reads work on-chain.
+{
+  const at = { blockNumber: bold.provenance.blockNumber };
+  const gov = await getGovernanceState(client, at);
+  const d = gov.data;
+  check(d.epoch > 0n && d.epochDuration === 604_800n, "Governance epoch and duration", `epoch=${d.epoch} elapsed=${d.secondsWithinEpoch}s`);
+  check(d.secondsWithinEpoch < d.epochDuration + 1n, "Governance seconds-within-epoch is inside the epoch");
+  check(getAddress(d.boldToken) === getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address), "Governance BOLD matches the manifest", d.boldToken);
+  check(d.totalLQTYStakedV1 > 0n, "V1 LQTY staking total is readable", `staked=${d.totalLQTYStakedV1}`);
+  const pos = await getGovernancePosition(client, getAddress("0x000000000000000000000000000000000000dEaD"), at);
+  check(pos.data.userProxyDeployed === false && pos.data.stakedLQTY === 0n, "Governance position for an unused wallet is empty, not an error");
+}
+// Sampled history: 3 block-pinned samples over 14 days (old-state reads, no logs). Skipped, not failed, if the RPC does not serve old state.
+{
+  const h = await getBranchHistory(client, "WETH", { daysBack: 14, samples: 3, blockNumber: bold.provenance.blockNumber });
+  if (h.data.failedSamples === h.data.points.length - 1 && !h.data.points[0]!.ok) console.log(`SKIP  branch history (old state not served): ${h.data.points[0]!.error}`);
+  else {
+    check(h.data.complete, "WETH branch history: 3 samples over 14 days all read", `ratios=${h.data.points.map((p) => p.totalCollateralRatio).join(",")}`);
+    check(h.data.points.every((p, i, a) => i === 0 || a[i - 1]!.blockNumber < p.blockNumber), "history samples are in ascending block order");
   }
 }
 console.log(failures === 0 ? "\nAll live checks passed." : `\n${failures} live check(s) failed.`);

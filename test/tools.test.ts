@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { agentTools, agentToolCatalog, buildCapabilityCatalog, executeTool } from "../src/index.js";
-import { addTrove, E18, erc721TransferEvent, makeWorld, OWNER, TROVE_ID, sortedRow } from "./helpers/world.js";
+import { addGovernance, addTrove, E18, erc721TransferEvent, INIT_A, INIT_UNKNOWN, makeWorld, OWNER, setGovUser, TROVE_ID, sortedRow } from "./helpers/world.js";
 import { LIQUITY_V2_MAINNET } from "../src/evm/deployments.js";
 
 describe("tool definitions", () => {
@@ -21,6 +21,24 @@ describe("tool definitions", () => {
   it("committed schemas/capability-catalog.json is in sync (run `npm run catalog` if this fails)", () => {
     const committed = JSON.parse(readFileSync(new URL("../schemas/capability-catalog.json", import.meta.url), "utf8"));
     expect(committed).toEqual(JSON.parse(JSON.stringify(buildCapabilityCatalog())));
+  });
+});
+
+describe("governance tools", () => {
+  it("serialise bigint-safely and parse comma-separated initiative lists", async () => {
+    const w = makeWorld(); const g = addGovernance(w);
+    g.initiatives.set(INIT_A.toLowerCase(), { registeredAt: 12n, status: 3, lastEpochClaim: 48n, claimable: 250n * E18, votes: 5n, vetos: 1n, forEpoch: 49n, lastCounted: 49n, voteLQTY: 700n * E18, vetoLQTY: 0n });
+    const state = await executeTool("liquity_get_governance_state", {}, { client: w.chain.client() });
+    expect(state.ok).toBe(true);
+    expect(JSON.parse(JSON.stringify(state)).result.data.epoch).toBe("50");
+    const inits = await executeTool("liquity_get_initiative_states", { initiatives: `${INIT_A}, ${INIT_UNKNOWN}` }, { client: w.chain.client() });
+    expect(inits.ok).toBe(true);
+    expect(JSON.parse(JSON.stringify(inits)).result.data.initiatives).toHaveLength(2);
+    const bad = await executeTool("liquity_get_initiative_states", { initiatives: "" }, { client: w.chain.client() });
+    expect(bad.ok).toBe(false);
+    setGovUser(w, g, OWNER, { unallocated: 5n * E18, staked: 5n * E18 });
+    const pos = await executeTool("liquity_get_governance_position", { owner: OWNER }, { client: w.chain.client() });
+    expect(JSON.parse(JSON.stringify(pos)).result.data.stakedLQTY).toBe((5n * E18).toString());
   });
 });
 

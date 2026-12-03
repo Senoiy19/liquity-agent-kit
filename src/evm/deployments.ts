@@ -4,7 +4,8 @@ import { parseBranchId } from "../core/branches.js";
 /**
  * Ethereum mainnet deployment manifest transcribed from Liquity's V2 Technical Docs & Audits
  * page and cross-checked address-by-address against `frontend/app/.env` of liquity/bold at
- * the pinned commit below (all 32 addresses matched on 2026-11-24). Addresses are checksummed
+ * the pinned commit below (all 32 branch and shared addresses matched on 2026-11-24). The Governance
+ * address is the exception: it comes from Liquity's docs only (not in that .env), so `npm run smoke` is what confirms it. Addresses are checksummed
  * by viem at runtime. Cross-checking against a repository manifest is not an on-chain
  * verification: run `npm run smoke` with an RPC URL to confirm the contracts live on-chain.
  */
@@ -20,7 +21,8 @@ export const LIQUITY_V2_MAINNET: LiquityDeployment = {
     boldToken: { address: "0x6440f144b7e50d6a8439336510312d2f54beb01d", sourceUrl: "https://docs.liquity.org/v2-documentation/technical-docs-and-audits", verification: "official-repository-env" },
     hintHelpers: { address: "0xf0cae19c96e572234398d6665cc1147a16cbe657", sourceUrl: "https://docs.liquity.org/v2-documentation/technical-docs-and-audits", verification: "official-repository-env" },
     multiTroveGetter: { address: "0xfa61db085510c64b83056db3a7acf3b6f631d235", sourceUrl: "https://docs.liquity.org/v2-documentation/technical-docs-and-audits", verification: "official-repository-env" },
-    exchangeHelpers: { address: "0x2f60bab0072abec7058017f48d7256ec288c8686", sourceUrl: "https://docs.liquity.org/v2-documentation/technical-docs-and-audits", verification: "official-repository-env" }
+    exchangeHelpers: { address: "0x2f60bab0072abec7058017f48d7256ec288c8686", sourceUrl: "https://docs.liquity.org/v2-documentation/technical-docs-and-audits", verification: "official-repository-env" },
+    governance: { address: "0x807DEf5E7d057DF05C796F4bc75C3Fe82Bd6EeE1", sourceUrl: "https://docs.liquity.org/v2-faq/lqty-staking", verification: "official-docs" }
   },
   branches: {
     WETH: {

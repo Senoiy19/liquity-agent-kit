@@ -9,6 +9,11 @@ export interface MockChainOptions { chainId?: number; head?: bigint; timestamp?:
 export class MockChain {
   readonly contracts = new Map<string, MockContract>();
   readonly logs: MockLog[] = [];
+  /** Addresses that report non-empty code via eth_getCode, besides every registered contract. */
+  /** Simulates an RPC plan: eth_getLogs ranges wider than this throw; state reads older than `oldestState` blocks back throw. */
+  maxLogRange: bigint | null = null;
+  maxStateDepth: bigint | null = null;
+  readonly codeAddresses = new Set<string>();
   readonly calls: Array<{ method: string; blockTag?: string; to?: string; fn?: string }> = [];
   chainId: number; head: bigint; timestamp: bigint;
   constructor(o: MockChainOptions = {}) { this.chainId = o.chainId ?? 1; this.head = o.head ?? 24_000_000n; this.timestamp = o.timestamp ?? 1_790_000_000n; }
@@ -21,7 +26,7 @@ export class MockChain {
   blockHash(n: bigint): Hex { return pad(numberToHex(n + 0xabc000n), { size: 32 }); }
 
   client(): PublicClient {
-    return createPublicClient({ chain: mainnet, transport: custom({ request: async ({ method, params }: { method: string; params?: unknown }) => this.handle(method, (params ?? []) as any[]) }) }) as PublicClient;
+    return createPublicClient({ chain: mainnet, transport: custom({ request: async ({ method, params }: { method: string; params?: unknown }) => this.handle(method, (params ?? []) as any[]) }, { retryCount: 0 }) }) as PublicClient;
   }
 
   private handle(method: string, params: any[]): unknown {
@@ -38,14 +43,22 @@ export class MockChain {
         const data = (tx.data ?? tx.input) as Hex;
         const c = this.contracts.get(tx.to.toLowerCase());
         if (!c) throw new Error(`MockChain: no contract at ${tx.to}`);
+        if (this.maxStateDepth !== null && /^0x/.test(String(params[1])) && this.head - BigInt(params[1]) > this.maxStateDepth) throw new Error("missing trie node: state not available");
         const { functionName, args } = decodeFunctionData({ abi: c.abi, data });
         this.calls.push({ method, blockTag: params[1], to: tx.to, fn: functionName });
         return encodeFunctionResult({ abi: c.abi, functionName, result: c.call(functionName, (args ?? []) as readonly unknown[]) as never });
       }
+      case "eth_getBalance": {
+        this.calls.push({ method, blockTag: params[1] });
+        if (this.maxStateDepth !== null && this.head - BigInt(params[1]) > this.maxStateDepth) throw new Error("missing trie node: state not available");
+        return "0x0";
+      }
+      case "eth_getCode": { this.calls.push({ method }); const a = String(params[0]).toLowerCase(); return this.contracts.has(a) || this.codeAddresses.has(a) ? "0x6000" : "0x"; }
       case "eth_getLogs": {
         const f = params[0] as { address?: Address; fromBlock: Hex; toBlock: Hex; topics?: Array<Hex | null> };
         this.calls.push({ method, blockTag: `${BigInt(f.fromBlock)}-${BigInt(f.toBlock)}` });
         const from = BigInt(f.fromBlock), to = BigInt(f.toBlock);
+        if (this.maxLogRange !== null && to - from + 1n > this.maxLogRange) throw new Error("query exceeds max block range of " + this.maxLogRange);
         return this.logs.filter((l) => l.blockNumber >= from && l.blockNumber <= to
           && (!f.address || l.address.toLowerCase() === String(f.address).toLowerCase())
           && (f.topics ?? []).every((t, i) => t === null || t === undefined || (Array.isArray(t) ? t.includes(l.topics[i]!) : t.toLowerCase() === l.topics[i]!.toLowerCase())))

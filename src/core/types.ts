@@ -51,6 +51,8 @@ export interface LiquityDeployment {
     hintHelpers: DeploymentContract;
     multiTroveGetter: DeploymentContract;
     exchangeHelpers: DeploymentContract;
+    /** V2 Governance (also the UserProxyFactory). Its token, BOLD and V1 staking addresses are read from it on-chain, not hard-coded. */
+    governance: DeploymentContract;
   };
   branches: Record<BranchId, BranchDeployment>;
 }
@@ -202,7 +204,8 @@ export interface WalletTroveDetails {
   discoveryComplete: boolean;
   detailsComplete: boolean;
   troves: Trove[];
-  scannedFromBlock: bigint;
+  discovery: "transfer-logs" | "sorted-list";
+  scannedFromBlock: bigint | null;
   scannedToBlock: bigint;
 }
 export interface WalletTroves {
@@ -213,11 +216,87 @@ export interface WalletTroves {
   nftBalance: bigint;
   /** True only if the scanned range covered fromBlock..blockNumber and found as many open Troves as nftBalance. */
   complete: boolean;
-  scannedFromBlock: bigint;
+  /** How the wallet's Troves were discovered: TroveNFT transfer logs from `scannedFromBlock`, or a walk of the sorted Trove list. */
+  discovery: "transfer-logs" | "sorted-list";
+  /** First block scanned (transfer-logs mode); null in sorted-list mode. */
+  scannedFromBlock: bigint | null;
   scannedToBlock: bigint;
+  /** Listed Troves whose owner was checked (sorted-list mode); null in transfer-logs mode. */
+  scannedTroves: bigint | null;
 }
 export interface ReadResult<T> { data: T; provenance: ReadProvenance; warnings: string[]; }
 export interface ReadOptions {
   /** Pin the read to this block instead of the latest one. Use it to keep several reads consistent. */
   blockNumber?: bigint;
 }
+
+export type InitiativeStatusName = "nonexistent" | "warmUp" | "skip" | "claimable" | "claimed" | "unregisterable" | "disabled" | "unknown";
+export interface GovernanceState {
+  governance: Address;
+  lqtyToken: Address;
+  boldToken: Address;
+  stakingV1: Address;
+  epoch: bigint;
+  epochStart: bigint;
+  secondsWithinEpoch: bigint;
+  secondsUntilNextEpoch: bigint;
+  epochDuration: bigint;
+  votingCutoff: bigint;
+  /** True while new votes for an initiative are still accepted this epoch; after the cutoff only vetoes and resets are. */
+  upvotesOpen: boolean;
+  totalVotes: bigint;
+  totalVotesForEpoch: bigint;
+  countedVoteLQTY: bigint;
+  votingThreshold: bigint;
+  boldAccrued: bigint;
+  totalLQTYStakedV1: bigint;
+  config: { minClaim: bigint; minAccrual: bigint; registrationFee: bigint; registrationThresholdFactor: bigint; unregistrationThresholdFactor: bigint; unregistrationAfterEpochs: bigint; votingThresholdFactor: bigint };
+}
+export interface InitiativeInfo {
+  initiative: Address;
+  registered: boolean;
+  registeredAtEpoch: bigint;
+  status: InitiativeStatusName;
+  lastEpochClaim: bigint;
+  claimableBold: bigint;
+  snapshotVotes: bigint;
+  snapshotVetos: bigint;
+  snapshotForEpoch: bigint;
+  lastCountedEpoch: bigint;
+  currentVoteLQTY: bigint;
+  currentVetoLQTY: bigint;
+}
+export interface InitiativeStates {
+  epoch: bigint;
+  votingThreshold: bigint;
+  totalVotes: bigint;
+  initiatives: InitiativeInfo[];
+}
+export interface GovernancePosition {
+  owner: Address;
+  userProxy: Address;
+  userProxyDeployed: boolean;
+  stakedLQTY: bigint;
+  pendingLusdGain: bigint;
+  pendingEthGain: bigint;
+  unallocatedLQTY: bigint;
+  allocatedLQTY: bigint;
+  /** Voting power (LQTY-seconds) at the pinned block, from the contract's own lqtyToVotes. */
+  unallocatedVotingPower: bigint;
+  allocatedVotingPower: bigint;
+  allocations: Array<{ initiative: Address; voteLQTY: bigint; vetoLQTY: bigint; atEpoch: bigint }>;
+}
+
+/** One sampled block of a history series. Failed samples keep their block and an error instead of aborting the series. */
+export interface HistoryPointBase { blockNumber: bigint; blockHash: string | null; timestamp: string | null; ok: boolean; error: string | null }
+export interface BranchHistoryPoint extends HistoryPointBase {
+  price: bigint | null; totalCollateral: bigint | null; totalDebt: bigint | null;
+  /** Branch total collateral ratio (1e18 = 100%) from the oracle price at that block; null when debt is 0 or the sample failed. */
+  totalCollateralRatio: bigint | null; stabilityPoolBold: bigint | null; isShutdown: boolean | null;
+}
+export interface BranchHistory { branch: BranchId; daysBack: number; requestedSamples: number; points: BranchHistoryPoint[]; failedSamples: number; complete: boolean }
+export interface TroveHistoryPoint extends HistoryPointBase {
+  status: string | null; collateral: bigint | null; debt: bigint | null; annualInterestRate: bigint | null; price: bigint | null;
+  collateralRatio: bigint | null; liquidationPrice: bigint | null; isBelowMcr: boolean | null;
+}
+export interface TroveHistory { branch: BranchId; troveId: bigint; daysBack: number; requestedSamples: number; points: TroveHistoryPoint[]; failedSamples: number; complete: boolean }

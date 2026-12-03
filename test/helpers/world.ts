@@ -1,3 +1,4 @@
+import { governanceReadAbi, lqtyStakingV1ReadAbi } from "../../src/abis/governance.js";
 import { encodeAbiParameters, getAddress, keccak256, parseAbiParameters, zeroAddress, type Address } from "viem";
 import { MockChain } from "./mock-chain.js";
 import { LIQUITY_V2_MAINNET } from "../../src/evm/deployments.js";
@@ -104,4 +105,68 @@ export function sortedRow(id: bigint, debt: bigint, rate: bigint, patch: Partial
     lastInterestRateAdjTime: 1n, stake: E18, lastDebtUpdateTime: 1n, interestBatchManager: zeroAddress,
     batchDebtShares: 0n, snapshotETH: 0n, snapshotBoldDebt: 0n, ...patch
   };
+}
+
+export const LQTY_TOKEN = getAddress("0x4444444444444444444444444444444444444444");
+export const STAKING_V1 = getAddress("0x5555555555555555555555555555555555555555");
+export const INIT_A = getAddress("0x00000000000000000000000000000000000000a1");
+export const INIT_B = getAddress("0x00000000000000000000000000000000000000b2");
+export const INIT_UNKNOWN = getAddress("0x00000000000000000000000000000000000000c3");
+export const mockProxyOf = (user: string) => getAddress(`0x${keccak256(user as `0x${string}`).slice(26)}`);
+
+export interface MockInitiative { registeredAt: bigint; status: number; lastEpochClaim: bigint; claimable: bigint; votes: bigint; vetos: bigint; forEpoch: bigint; lastCounted: bigint; voteLQTY: bigint; vetoLQTY: bigint }
+export interface MockUserGov { unallocated: bigint; unallocatedOffset: bigint; allocated: bigint; allocatedOffset: bigint; staked: bigint; pendingLusd: bigint; pendingEth: bigint; deployed: boolean; allocations: Map<string, { voteLQTY: bigint; vetoLQTY: bigint; atEpoch: bigint }> }
+export interface GovWorld {
+  epoch: bigint; secondsWithinEpoch: bigint; bold: Address; shouldUpdate: boolean;
+  totalVotes: bigint; threshold: bigint; boldAccrued: bigint; totalStakedV1: bigint;
+  initiatives: Map<string, MockInitiative>; users: Map<string, MockUserGov>;
+}
+/** Adds a mock V2 Governance + V1 staking contract to a world and returns its mutable state. */
+export function addGovernance(w: World): GovWorld {
+  const gov: GovWorld = { epoch: 50n, secondsWithinEpoch: 100_000n, bold: getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address), shouldUpdate: false,
+    totalVotes: 1_000_000n * E18, threshold: 20_000n * E18, boldAccrued: 300n * E18, totalStakedV1: 5_000_000n * E18, initiatives: new Map(), users: new Map() };
+  const gAddr = getAddress(LIQUITY_V2_MAINNET.shared.governance.address);
+  const constants: Record<string, bigint> = { EPOCH_START: 1_700_000_000n, EPOCH_DURATION: 604_800n, EPOCH_VOTING_CUTOFF: 518_400n, MIN_CLAIM: 500n * E18, MIN_ACCRUAL: 1_000n * E18, REGISTRATION_FEE: 100n * E18,
+    REGISTRATION_THRESHOLD_FACTOR: E18 / 10_000n, UNREGISTRATION_THRESHOLD_FACTOR: 3n * E18, UNREGISTRATION_AFTER_EPOCHS: 4n, VOTING_THRESHOLD_FACTOR: E18 / 50n };
+  const init = (a: unknown) => gov.initiatives.get(String(a).toLowerCase());
+  const user = (a: unknown) => gov.users.get(String(a).toLowerCase());
+  const userByProxy = (p: unknown) => [...gov.users.entries()].find(([addr]) => mockProxyOf(addr).toLowerCase() === String(p).toLowerCase())?.[1];
+  w.chain.add(gAddr, { abi: governanceReadAbi as never, call(fn, args) {
+    if (fn in constants) return constants[fn];
+    switch (fn) {
+      case "epoch": return gov.epoch;
+      case "epochStart": return constants.EPOCH_START! + (gov.epoch - 1n) * 604_800n;
+      case "secondsWithinEpoch": return gov.secondsWithinEpoch;
+      case "boldAccrued": return gov.boldAccrued;
+      case "getLatestVotingThreshold": return gov.threshold;
+      case "lqty": return LQTY_TOKEN;
+      case "bold": return gov.bold;
+      case "stakingV1": return STAKING_V1;
+      case "getTotalVotesAndState": return [{ votes: gov.totalVotes, forEpoch: gov.epoch - 1n }, { countedVoteLQTY: 900_000n * E18, countedVoteOffset: 0n }, gov.shouldUpdate];
+      case "getInitiativeSnapshotAndState": { const i = init(args[0]); return [{ votes: i?.votes ?? 0n, forEpoch: i?.forEpoch ?? 0n, lastCountedEpoch: i?.lastCounted ?? 0n, vetos: i?.vetos ?? 0n }, { voteLQTY: i?.voteLQTY ?? 0n, voteOffset: 0n, vetoLQTY: i?.vetoLQTY ?? 0n, vetoOffset: 0n, lastEpochClaim: i?.lastEpochClaim ?? 0n }, false]; }
+      case "getInitiativeState": { const i = init(args[0]); return [i?.status ?? 0, i?.lastEpochClaim ?? 0n, i?.claimable ?? 0n]; }
+      case "registeredInitiatives": return init(args[0])?.registeredAt ?? 0n;
+      case "userStates": { const u = user(args[0]); return [u?.unallocated ?? 0n, u?.unallocatedOffset ?? 0n, u?.allocated ?? 0n, u?.allocatedOffset ?? 0n]; }
+      case "lqtyAllocatedByUserToInitiative": { const a = user(args[0])?.allocations.get(String(args[1]).toLowerCase()); return [a?.voteLQTY ?? 0n, 0n, a?.vetoLQTY ?? 0n, 0n, a?.atEpoch ?? 0n]; }
+      case "lqtyToVotes": return (args[0] as bigint) * (args[1] as bigint) - (args[2] as bigint);
+      case "deriveUserProxyAddress": return mockProxyOf(String(args[0]));
+      default: throw new Error(`mock governance: ${fn}`);
+    }
+  } });
+  w.chain.add(STAKING_V1, { abi: lqtyStakingV1ReadAbi as never, call(fn, args) {
+    switch (fn) {
+      case "totalLQTYStaked": return gov.totalStakedV1;
+      case "stakes": return userByProxy(args[0])?.staked ?? 0n;
+      case "getPendingLUSDGain": return userByProxy(args[0])?.pendingLusd ?? 0n;
+      case "getPendingETHGain": return userByProxy(args[0])?.pendingEth ?? 0n;
+      default: throw new Error(`mock staking: ${fn}`);
+    }
+  } });
+  // eth_getCode for a user's proxy: set via setGovUser(..., { deployed: true }).
+  return gov;
+}
+export function setGovUser(w: World, gov: GovWorld, who: Address, patch: Partial<MockUserGov> = {}) {
+  const u: MockUserGov = { unallocated: 0n, unallocatedOffset: 0n, allocated: 0n, allocatedOffset: 0n, staked: 0n, pendingLusd: 0n, pendingEth: 0n, deployed: true, allocations: new Map(), ...patch };
+  gov.users.set(who.toLowerCase(), u);
+  if (u.deployed) w.chain.codeAddresses.add(mockProxyOf(who).toLowerCase());
 }

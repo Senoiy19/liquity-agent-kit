@@ -7,8 +7,10 @@ import { LIQUITY_V2_MAINNET } from "../evm/deployments.js";
 import { parseAddress } from "../evm/pin.js";
 import {
   getBoldTokenInfo, getBranchParameters, getBranchPrice, getStabilityPoolDeposit, getStabilityPoolState,
-  getTrove, getTroveHealth, getWalletTroves, getWalletTroveDetails, getSortedTrovesPage, getTroveRedemptionPosition, analyzeBranchInterestRates
+  getTrove, getTroveHealth, getWalletTroves, getWalletTroveDetails, getSortedTrovesPage, getTroveRedemptionPosition, analyzeBranchInterestRates,
+  getGovernanceState, getInitiativeStates, getGovernancePosition
 } from "../evm/reads.js";
+import { getBranchHistory, getTroveHistory, HISTORY_MAX_DAYS, HISTORY_MAX_SAMPLES } from "../evm/history.js";
 
 export interface JsonSchemaObject {
   type: "object";
@@ -61,7 +63,16 @@ function validateAgainstSchema(schema: JsonSchemaObject, args: Record<string, un
   }
 }
 
+const ADDRESS_LIST = "^\\s*0x[0-9a-fA-F]{40}(\\s*,\\s*0x[0-9a-fA-F]{40})*\\s*$";
+const addressListProp = (what: string) => ({ type: "string", pattern: ADDRESS_LIST, description: `${what}: comma-separated 0x addresses (spaces after commas are fine), at most 25.` }) as const;
+/** Parses a comma-separated address list (the tool schema only carries strings). */
+const parseAddressList = (value: unknown, name: string): Address[] => String(value).split(",").map((a) => parseAddress(a.trim(), name));
 const opt = (args: Record<string, unknown>) => (args.blockNumber === undefined ? {} : { blockNumber: parseUint(args.blockNumber, "blockNumber") });
+const historyOpts = (args: Record<string, unknown>) => ({
+  ...(args.daysBack === undefined ? {} : { daysBack: Number(parseUint(args.daysBack, "daysBack")) }),
+  ...(args.samples === undefined ? {} : { samples: Number(parseUint(args.samples, "samples")) }),
+  ...opt(args)
+});
 const need = (client: PublicClient | undefined): PublicClient => {
   if (!client) throw new LiquityAgentKitError("INVALID_INPUT", "This tool reads on-chain state and needs an RPC client.");
   return client;
@@ -137,16 +148,18 @@ export const agentTools: readonly AgentTool[] = [
   },
   {
     name: "liquity_get_wallet_troves", group: "read", sideEffects: "read", requiresClient: true,
-    description: "Find open Troves owned by a wallet on one branch by scanning TroveNFT Transfer logs from fromBlock, then reconciling with current status, ownerOf and balanceOf. Check `complete`: false means the list may be missing Troves. Bounded by maxRequests; fails rather than truncating.",
+    description: "Find open Troves owned by a wallet on one branch. Without fromBlock (the default) it needs no eth_getLogs: it reads the wallet's TroveNFT balance, then walks the on-chain sorted Trove list checking ownerOf, so it works on RPC plans that cap log ranges, but it can miss zombie Troves (fully redeemed Troves leave the list). With fromBlock it scans TroveNFT Transfer logs from that block instead (needs an RPC that allows wide log ranges) and finds zombie Troves too. Check `complete`: false means the list may be missing Troves. Bounded; fails or warns rather than silently truncating.",
     inputSchema: schema({
       branch: branchProp, owner: addressProp("Wallet address"),
-      fromBlock: uintProp("First block to scan for transfers (at or before the branch deployment)"),
-      maxBlockRange: uintProp("Optional blocks per log request, default 10000"),
-      maxRequests: uintProp("Optional cap on log requests, default 500"),
+      fromBlock: uintProp("Optional. First block to scan for transfers (at or before the branch deployment). Omit to use the log-free sorted-list mode"),
+      maxScanTroves: uintProp("Sorted-list mode only: maximum listed Troves to check, default 2000, maximum 20000"),
+      maxBlockRange: uintProp("Transfer-log mode only: blocks per log request, default 10000"),
+      maxRequests: uintProp("Transfer-log mode only: cap on log requests, default 500"),
       blockNumber: blockProp
-    }, ["branch", "owner", "fromBlock"]),
+    }, ["branch", "owner"]),
     run: (args, client) => getWalletTroves(need(client), parseBranchId(args.branch), parseAddress(args.owner, "owner"), {
-      fromBlock: parseUint(args.fromBlock, "fromBlock"),
+      ...(args.fromBlock === undefined ? {} : { fromBlock: parseUint(args.fromBlock, "fromBlock") }),
+      ...(args.maxScanTroves === undefined ? {} : { maxScanTroves: Number(parseUint(args.maxScanTroves, "maxScanTroves")) }),
       ...(args.maxBlockRange === undefined ? {} : { maxBlockRange: parseUint(args.maxBlockRange, "maxBlockRange") }),
       ...(args.maxRequests === undefined ? {} : { maxRequests: Number(parseUint(args.maxRequests, "maxRequests")) }),
       ...opt(args)
@@ -154,10 +167,11 @@ export const agentTools: readonly AgentTool[] = [
   },
   {
     name: "liquity_get_wallet_trove_details", group: "read", sideEffects: "read", requiresClient: true,
-    description: "Discover a wallet's open Troves on one branch and hydrate each with full Trove data (collateral, debt, recorded debt, effective annual rate, accrued interest, batch management fee, batch manager and batch debt shares). All reads use one pinned block. Requires fromBlock; check discoveryComplete and detailsComplete before treating the result as exhaustive. Hydration is capped at maxTroves (default 25, maximum 100).",
-    inputSchema: schema({ branch: branchProp, owner: addressProp("Wallet address"), fromBlock: uintProp("First block to scan for transfers (at or before branch deployment)"), maxBlockRange: uintProp("Optional blocks per log request"), maxRequests: uintProp("Optional cap on log requests"), maxTroves: uintProp("Optional maximum Troves to hydrate, 1–100"), blockNumber: blockProp }, ["branch", "owner", "fromBlock"]),
+    description: "Discover a wallet's open Troves on one branch and hydrate each with full Trove data (collateral, debt, recorded debt, effective annual rate, accrued interest, batch management fee, batch manager and batch debt shares). All reads use one pinned block. Discovery works as in liquity_get_wallet_troves: without fromBlock it uses the log-free sorted-list mode (may miss zombie Troves); with fromBlock it scans transfer logs. Check discoveryComplete and detailsComplete before treating the result as exhaustive. Hydration is capped at maxTroves (default 25, maximum 100).",
+    inputSchema: schema({ branch: branchProp, owner: addressProp("Wallet address"), fromBlock: uintProp("Optional. First block to scan for transfers (at or before branch deployment). Omit to use the log-free sorted-list mode"), maxScanTroves: uintProp("Sorted-list mode only: maximum listed Troves to check, default 2000, maximum 20000"), maxBlockRange: uintProp("Transfer-log mode only: blocks per log request"), maxRequests: uintProp("Transfer-log mode only: cap on log requests"), maxTroves: uintProp("Optional maximum Troves to hydrate, 1–100"), blockNumber: blockProp }, ["branch", "owner"]),
     run: (args, client) => getWalletTroveDetails(need(client), parseBranchId(args.branch), parseAddress(args.owner, "owner"), {
-      fromBlock: parseUint(args.fromBlock, "fromBlock"),
+      ...(args.fromBlock === undefined ? {} : { fromBlock: parseUint(args.fromBlock, "fromBlock") }),
+      ...(args.maxScanTroves === undefined ? {} : { maxScanTroves: Number(parseUint(args.maxScanTroves, "maxScanTroves")) }),
       ...(args.maxBlockRange === undefined ? {} : { maxBlockRange: parseUint(args.maxBlockRange, "maxBlockRange") }),
       ...(args.maxRequests === undefined ? {} : { maxRequests: Number(parseUint(args.maxRequests, "maxRequests")) }),
       ...(args.maxTroves === undefined ? {} : { maxTroves: Number(parseUint(args.maxTroves, "maxTroves")) }),
@@ -180,6 +194,36 @@ export const agentTools: readonly AgentTool[] = [
       ...(args.maxTroves === undefined ? {} : { maxTroves: Number(parseUint(args.maxTroves, "maxTroves")) }),
       ...(args.bucketSize === undefined ? {} : { bucketSize: parseUint(args.bucketSize, "bucketSize") }), ...opt(args)
     })
+  },
+  {
+    name: "liquity_get_governance_state", group: "read", sideEffects: "read", requiresClient: true,
+    description: "Read Liquity V2 Governance state at one block: current epoch and timing (weekly epochs), whether new votes are still accepted this epoch (after the cutoff only vetoes and resets are), total votes, the voting threshold, BOLD accrued for initiatives, governance parameters, and LQTY staked in V1. Uses no event logs, so it works on any RPC plan.",
+    inputSchema: schema({ blockNumber: blockProp }, []),
+    run: (args, client) => getGovernanceState(need(client), opt(args))
+  },
+  {
+    name: "liquity_get_initiative_states", group: "read", sideEffects: "read", requiresClient: true,
+    description: "Read the state of up to 25 Liquity V2 governance initiatives given by address: registered or not, status (warmUp, skip, claimable, claimed, unregisterable, disabled), claimable BOLD, and vote and veto totals. Governance keeps no on-chain list of initiatives, so you must supply addresses (find them in Liquity's docs or the governance app). Uses no event logs.",
+    inputSchema: schema({ initiatives: addressListProp("Initiative addresses"), blockNumber: blockProp }, ["initiatives"]),
+    run: (args, client) => getInitiativeStates(need(client), parseAddressList(args.initiatives, "initiatives"), opt(args))
+  },
+  {
+    name: "liquity_get_governance_position", group: "read", sideEffects: "read", requiresClient: true,
+    description: "Read a wallet's Liquity V2 LQTY staking and governance position at one block: its UserProxy address and whether it exists, LQTY staked, pending V1 LUSD and ETH rewards, unallocated and allocated LQTY, voting power from the contract's own calculation, and optionally its allocations to given initiatives. Uses no event logs.",
+    inputSchema: schema({ owner: addressProp("Wallet address"), initiatives: addressListProp("Optional initiative addresses to show this wallet's allocations for"), blockNumber: blockProp }, ["owner"]),
+    run: (args, client) => getGovernancePosition(need(client), parseAddress(args.owner, "owner"), { ...(args.initiatives === undefined ? {} : { initiatives: parseAddressList(args.initiatives, "initiatives") }), ...opt(args) })
+  },
+  {
+    name: "liquity_get_branch_history", group: "read", sideEffects: "read", requiresClient: true,
+    description: `Sampled history of one branch: oracle price, total collateral and debt, total collateral ratio and Stability Pool deposits at evenly spaced past blocks (default 8 samples over 30 days; at most ${HISTORY_MAX_SAMPLES} samples and ${HISTORY_MAX_DAYS} days). Uses block-pinned state reads, no event logs, so it works on free RPC plans that serve old state. It is a sample, not a full series: it can miss changes between samples. Failed samples are reported per point.`,
+    inputSchema: schema({ branch: branchProp, daysBack: uintProp(`How far back, in days (1-${HISTORY_MAX_DAYS}); default 30`), samples: uintProp(`Number of sample points (2-${HISTORY_MAX_SAMPLES}); default 8`), blockNumber: blockProp }, ["branch"]),
+    run: (args, client) => getBranchHistory(need(client), parseBranchId(args.branch), historyOpts(args))
+  },
+  {
+    name: "liquity_get_trove_history", group: "read", sideEffects: "read", requiresClient: true,
+    description: `Sampled history of one Trove: collateral, debt, interest rate, collateral ratio and liquidation price at evenly spaced past blocks (default 8 samples over 30 days). Block-pinned state reads, no event logs. Samples from before the Trove was opened, or after it closed, are marked rather than failing the call. A sample can miss changes between samples.`,
+    inputSchema: schema({ branch: branchProp, troveId: uintProp("Trove NFT ID"), daysBack: uintProp(`How far back, in days (1-${HISTORY_MAX_DAYS}); default 30`), samples: uintProp(`Number of sample points (2-${HISTORY_MAX_SAMPLES}); default 8`), blockNumber: blockProp }, ["branch", "troveId"]),
+    run: (args, client) => getTroveHistory(need(client), parseBranchId(args.branch), parseUint(args.troveId, "troveId"), historyOpts(args))
   },
   {
     name: "liquity_calculate_trove_metrics", group: "calculate", sideEffects: "compute", requiresClient: false,

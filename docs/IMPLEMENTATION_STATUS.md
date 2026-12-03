@@ -1,4 +1,19 @@
-# Implementation and verification status (v0.3.5)
+# Implementation and verification status (v0.4.0)
+
+## v0.4.0 verification status
+
+Verified live on Ethereum mainnet with `npm run smoke` and `npm run doctor` (Alchemy Free, 2026-12-03):
+- all 32 manifest contracts (including the docs-sourced Governance address) have code on-chain;
+- governance epoch, BOLD address cross-check, V1 LQTY staking total and an empty-wallet position read correctly;
+- 3 block-pinned history samples over 14 days read for WETH, in ascending order;
+- the log-free wallet Trove lookup (`examples/wallet-troves.ts`, WETH, one wallet with one open Trove): `complete: true`, `discovery: "sorted-list"`, 74 listed Troves scanned, NFT balance matched;
+- the RPC probe: 10-block `eth_getLogs` works, 100-block fails (Free tier), old-state reads work 1,000,000 blocks back.
+
+Mock-tested only: `liquity_get_trove_history`, `liquity_get_initiative_states` and `liquity_get_governance_position` with a staked wallet, wallet lookups for wallets with zombie Troves or several Troves, history older than about 140 days, and the 21 tools called through an MCP client (only the original 16 were exercised through Claude Desktop).
+
+Dependencies: `npm audit` reports 0 vulnerabilities as of 2026-12-03 (see README Known issues).
+
+## v0.3.5 history below
 
 ## Implemented
 
@@ -7,7 +22,7 @@
 - Readers: BOLD token, Trove by ID, Trove health, branch parameters, oracle price (eth_call simulation of `fetchPrice` + `lastGoodPrice` + `priceSource`), Stability Pool state and per-address deposit, wallet-owned Troves and wallet Trove detail hydration; bounded sorted-Trove pages via `MultiTroveGetter`.
 - Every reader accepts `{ blockNumber }`; composite reads use one block. Provenance carries chain, block number/hash, block timestamp, local observation time and the contracts queried.
 - Fixed-point math (collateral ratio rounds down; liquidation price rounds up; simple interest rounds down).
-- 16 agent tools with closed JSON Schemas, one executor (`executeTool`) with schema validation, bigint-safe JSON output and stable error codes. `schemas/capability-catalog.json` is generated from the tool definitions and a test fails if it drifts.
+- 21 agent tools (3 governance/staking reads, mock-tested; live check is in `npm run smoke`) with closed JSON Schemas, one executor (`executeTool`) with schema validation, bigint-safe JSON output and stable error codes. `schemas/capability-catalog.json` is generated from the tool definitions and a test fails if it drifts.
 
 ## Verification in this workspace (2026-11-24)
 
@@ -23,7 +38,7 @@ v0.3.0 as first delivered did not compile: `getWalletTroveDetails` was documente
 
 ## Not verified
 
-- **Live coverage is partial.** Not yet run against a live chain: `liquity_get_trove_health`, `liquity_get_wallet_troves` (log scan; attempted live on 2026-11-26 and rejected by Alchemy's Free tier, which caps `eth_getLogs` at 10 blocks, so its success path has not been verified live), Stability Pool account deposits, and any state with a **pending zombie Trove** or a **Trove below 100% ICR ahead of the target** (neither existed on any branch when the live checks ran, so those code paths are verified against mocks only).
+- **Live coverage is partial.** Not yet run against a live chain: `liquity_get_trove_health`, `liquity_get_wallet_troves` (the transfer-log mode was attempted live on 2026-11-26 and rejected by Alchemy's Free tier, which caps `eth_getLogs` at 10 blocks; the log-free sorted-list mode added afterwards has only been run against the mock chain), Stability Pool account deposits, and any state with a **pending zombie Trove** or a **Trove below 100% ICR ahead of the target** (neither existed on any branch when the live checks ran, so those code paths are verified against mocks only).
 - That deployed bytecode matches `main` at the pinned commit (the manifest, not the Solidity, was matched).
 - Behaviour of specific RPC providers (log-range limits, simulating `fetchPrice`).
 - `MultiTroveGetter.getMultipleSortedTroves` has a bounded page reader. Its ABI matches the upstream Solidity at the pinned commit; deployed-bytecode and live-call behaviour still need validation. `HintHelpers` and `ExchangeHelpers` remain registered but have no readers.
@@ -64,6 +79,8 @@ Do not tag a stable release or call capabilities production-ready until `npm run
 v0.3.2 walked the list from the head and treated the Troves in front of the target as "ahead" in the redemption queue. Because the list is descending by rate and redemption starts at the tail, those are the Troves redeemed *after* the target, so `debtAhead` was inverted and `lowerRateDebtAhead` would have been zero on real data. Its test passed only because the mock list was ascending. v0.3.3 walks from the tail and the tests use the real descending order.
 
 ### v0.3.5: MCP adapter and live redemption check
+
+- **Log-free wallet discovery (added after the live runs):** `liquity_get_wallet_troves` and `liquity_get_wallet_trove_details` no longer require `fromBlock`. Without it they read `balanceOf`, then walk the sorted Trove list checking `ownerOf` (plus the pending zombie Trove), stopping once `balanceOf` Troves are found; `complete` is true only when the count matches `balanceOf`. Fully redeemed zombie Troves leave the list, so they can be missed (reported as `complete: false`); passing `fromBlock` keeps the original transfer-log mode. 119 tests; **not yet run against mainnet**.
 
 - **Agent-client test (2026-11-26):** the MCP server was connected to Claude Desktop and its tools were called by the app. `liquity_analyze_branch_interest_rates` (rETH: 6 Troves, rates 4.5% to 17.223%, bucket debts sum to total, nearest-rank percentiles consistent) and `liquity_get_trove_redemption_position` (WETH rank 2, debt ahead equals the tail Trove's debt plus accrued interest) returned correct results live.
 

@@ -318,6 +318,78 @@ describe("redemption position and interest-rate analysis", () => {
   });
 });
 
+describe("getWalletTroves without fromBlock (sorted-list mode, no eth_getLogs)", () => {
+  const row = (id: bigint, rate: bigint) => sortedRow(id, 1000n * E18, rate);
+  function listWorld() {
+    const w = makeWorld();
+    w.sortedTroves = [row(101n, 6n * E18 / 100n), row(202n, 5n * E18 / 100n), row(303n, 4n * E18 / 100n)]; // head ... tail
+    addTrove(w, 101n, { owner: OWNER }); addTrove(w, 202n, { owner: OTHER }); addTrove(w, 303n, { owner: OWNER });
+    return w;
+  }
+  const logCalls = (w: ReturnType<typeof makeWorld>) => w.chain.calls.filter((c) => c.method === "eth_getLogs").length;
+
+  it("finds the wallet's listed Troves by ownerOf, makes no log requests, and is complete when the count matches balanceOf", async () => {
+    const w = listWorld(); w.nftBalance.set(OWNER.toLowerCase(), 2n);
+    const r = await getWalletTroves(w.chain.client(), "WETH", OWNER, {});
+    expect(r.data.troves).toEqual([{ id: 101n, status: "active" }, { id: 303n, status: "active" }]);
+    expect(r.data).toMatchObject({ complete: true, nftBalance: 2n, discovery: "sorted-list", scannedFromBlock: null, scannedTroves: 3n });
+    expect(r.warnings).toEqual([]);
+    expect(logCalls(w)).toBe(0);
+  });
+  it("stops as soon as it has found balanceOf Troves", async () => {
+    const w = listWorld(); w.nftBalance.set(OWNER.toLowerCase(), 1n);
+    w.troves.get(303n)!.owner = OTHER; // only 101 (head) is the wallet's
+    const r = await getWalletTroves(w.chain.client(), "WETH", OWNER, {});
+    expect(r.data.troves).toEqual([{ id: 101n, status: "active" }]);
+    expect(r.data.complete).toBe(true);
+  });
+  it("returns an empty complete result without walking the list when balanceOf is zero", async () => {
+    const w = listWorld();
+    const r = await getWalletTroves(w.chain.client(), "WETH", OWNER, {});
+    expect(r.data).toMatchObject({ troves: [], complete: true, nftBalance: 0n, scannedTroves: 0n });
+    expect(logCalls(w)).toBe(0);
+  });
+  it("includes the branch's pending zombie Trove, which is not in the sorted list", async () => {
+    const w = listWorld(); w.nftBalance.set(OWNER.toLowerCase(), 3n);
+    addTrove(w, 900n, { status: 4, owner: OWNER }); w.lastZombieTroveId = 900n;
+    const r = await getWalletTroves(w.chain.client(), "WETH", OWNER, {});
+    expect(r.data.troves.map((t) => [t.id, t.status])).toEqual([[101n, "active"], [303n, "active"], [900n, "zombie"]]);
+    expect(r.data.complete).toBe(true);
+    expect(r.warnings.join(" ")).toMatch(/Zombie status/);
+  });
+  it("reports incomplete, naming zombie Troves and fromBlock, when the whole list is walked but balanceOf is higher", async () => {
+    const w = listWorld(); w.nftBalance.set(OWNER.toLowerCase(), 3n); // a third Trove exists but is not listed
+    const r = await getWalletTroves(w.chain.client(), "WETH", OWNER, {});
+    expect(r.data.troves.length).toBe(2);
+    expect(r.data.complete).toBe(false);
+    expect(r.warnings.join(" ")).toMatch(/zombie[\s\S]*fromBlock/);
+  });
+  it("reports incomplete and points at maxScanTroves when the cap stops the walk early", async () => {
+    const w = listWorld(); w.nftBalance.set(OWNER.toLowerCase(), 2n);
+    const r = await getWalletTroves(w.chain.client(), "WETH", OWNER, { maxScanTroves: 2 }); // checks 101 and 202 only
+    expect(r.data.troves).toEqual([{ id: 101n, status: "active" }]);
+    expect(r.data).toMatchObject({ complete: false, scannedTroves: 2n });
+    expect(r.warnings.join(" ")).toMatch(/maxScanTroves/);
+  });
+  it("rejects an out-of-range maxScanTroves", async () => {
+    const w = listWorld();
+    for (const bad of [0, 20_001, 1.5]) await expect(getWalletTroves(w.chain.client(), "WETH", OWNER, { maxScanTroves: bad })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+  it("lets getWalletTroveDetails discover and hydrate without fromBlock", async () => {
+    const w = listWorld(); w.nftBalance.set(OWNER.toLowerCase(), 2n);
+    const r = await getWalletTroveDetails(w.chain.client(), "WETH", OWNER, {});
+    expect(r.data).toMatchObject({ discovery: "sorted-list", discoveredCount: 2n, discoveryComplete: true, detailsComplete: true, scannedFromBlock: null });
+    expect(r.data.troves.map((t) => t.id)).toEqual([101n, 303n]);
+  });
+  it("still uses the transfer-log mode when fromBlock is given", async () => {
+    const w = listWorld(); w.nftBalance.set(OWNER.toLowerCase(), 1n);
+    w.chain.addTransfer(nft, [erc721TransferEvent] as never, "0x0000000000000000000000000000000000000000", OWNER, 303n, 23_900_000n); w.chain.head = 24_000_000n;
+    const r = await getWalletTroves(w.chain.client(), "WETH", OWNER, { fromBlock: 23_000_000n, maxBlockRange: 500_000n });
+    expect(r.data).toMatchObject({ discovery: "transfer-logs", scannedFromBlock: 23_000_000n, scannedTroves: null });
+    expect(logCalls(w)).toBeGreaterThan(0);
+  });
+});
+
 describe("RPC failure messages", () => {
   it("surfaces the provider's reason and a range hint without leaking the RPC URL or key", async () => {
     const w = makeWorld();
@@ -380,6 +452,6 @@ describe("getWalletTroves", () => {
     const w = scenario();
     expect(await codeOf(getWalletTroves(w.chain.client(), "WETH", "nope" as never, { fromBlock: 0n }))).toBe("INVALID_INPUT");
     expect(await codeOf(getWalletTroves(w.chain.client(), "WETH", OWNER, { fromBlock: w.chain.head + 5n }))).toBe("INVALID_INPUT");
-    expect(await codeOf(getWalletTroves(w.chain.client(), "WETH", OWNER, undefined as never))).not.toBe("no error");
+    expect(await codeOf(getWalletTroves(w.chain.client(), "WETH", OWNER, { fromBlock: -1n }))).toBe("INVALID_INPUT");
   });
 });

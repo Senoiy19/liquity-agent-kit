@@ -40,7 +40,10 @@ describe("mainnet deployment registry", () => {
     eq(s.exchangeHelpers.address, e.NEXT_PUBLIC_CONTRACT_EXCHANGE_HELPERS);
   });
   it("labels every address with its verification level honestly (repository manifest, not live-verified)", () => {
-    for (const c of Object.values(LIQUITY_V2_MAINNET.shared)) expect(c.verification).toBe("official-repository-env");
+    const { governance, ...repoChecked } = LIQUITY_V2_MAINNET.shared;
+    for (const c of Object.values(repoChecked)) expect(c.verification).toBe("official-repository-env");
+    // Governance is not in the repository .env; it is docs-sourced and only `npm run smoke` confirms it on-chain.
+    expect(governance.verification).toBe("official-docs");
   });
 });
 

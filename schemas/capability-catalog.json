@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Liquity Agent Kit capability catalog",
   "description": "Generated from src/agent-tools/tools.ts. Every entry is implemented; do not edit by hand (npm run catalog).",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "protocolScope": [
     "Liquity V2"
   ],
@@ -330,7 +330,7 @@
       "sideEffect": "read",
       "status": "implemented",
       "requiresRpc": true,
-      "description": "Find open Troves owned by a wallet on one branch by scanning TroveNFT Transfer logs from fromBlock, then reconciling with current status, ownerOf and balanceOf. Check `complete`: false means the list may be missing Troves. Bounded by maxRequests; fails rather than truncating.",
+      "description": "Find open Troves owned by a wallet on one branch. Without fromBlock (the default) it needs no eth_getLogs: it reads the wallet's TroveNFT balance, then walks the on-chain sorted Trove list checking ownerOf, so it works on RPC plans that cap log ranges, but it can miss zombie Troves (fully redeemed Troves leave the list). With fromBlock it scans TroveNFT Transfer logs from that block instead (needs an RPC that allows wide log ranges) and finds zombie Troves too. Check `complete`: false means the list may be missing Troves. Bounded; fails or warns rather than silently truncating.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -351,17 +351,22 @@
           "fromBlock": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "First block to scan for transfers (at or before the branch deployment). Non-negative decimal integer string; never a JSON number."
+            "description": "Optional. First block to scan for transfers (at or before the branch deployment). Omit to use the log-free sorted-list mode. Non-negative decimal integer string; never a JSON number."
+          },
+          "maxScanTroves": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Sorted-list mode only: maximum listed Troves to check, default 2000, maximum 20000. Non-negative decimal integer string; never a JSON number."
           },
           "maxBlockRange": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Optional blocks per log request, default 10000. Non-negative decimal integer string; never a JSON number."
+            "description": "Transfer-log mode only: blocks per log request, default 10000. Non-negative decimal integer string; never a JSON number."
           },
           "maxRequests": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Optional cap on log requests, default 500. Non-negative decimal integer string; never a JSON number."
+            "description": "Transfer-log mode only: cap on log requests, default 500. Non-negative decimal integer string; never a JSON number."
           },
           "blockNumber": {
             "type": "string",
@@ -371,8 +376,7 @@
         },
         "required": [
           "branch",
-          "owner",
-          "fromBlock"
+          "owner"
         ],
         "additionalProperties": false
       }
@@ -383,7 +387,7 @@
       "sideEffect": "read",
       "status": "implemented",
       "requiresRpc": true,
-      "description": "Discover a wallet's open Troves on one branch and hydrate each with full Trove data (collateral, debt, recorded debt, effective annual rate, accrued interest, batch management fee, batch manager and batch debt shares). All reads use one pinned block. Requires fromBlock; check discoveryComplete and detailsComplete before treating the result as exhaustive. Hydration is capped at maxTroves (default 25, maximum 100).",
+      "description": "Discover a wallet's open Troves on one branch and hydrate each with full Trove data (collateral, debt, recorded debt, effective annual rate, accrued interest, batch management fee, batch manager and batch debt shares). All reads use one pinned block. Discovery works as in liquity_get_wallet_troves: without fromBlock it uses the log-free sorted-list mode (may miss zombie Troves); with fromBlock it scans transfer logs. Check discoveryComplete and detailsComplete before treating the result as exhaustive. Hydration is capped at maxTroves (default 25, maximum 100).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -404,17 +408,22 @@
           "fromBlock": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "First block to scan for transfers (at or before branch deployment). Non-negative decimal integer string; never a JSON number."
+            "description": "Optional. First block to scan for transfers (at or before branch deployment). Omit to use the log-free sorted-list mode. Non-negative decimal integer string; never a JSON number."
+          },
+          "maxScanTroves": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Sorted-list mode only: maximum listed Troves to check, default 2000, maximum 20000. Non-negative decimal integer string; never a JSON number."
           },
           "maxBlockRange": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Optional blocks per log request. Non-negative decimal integer string; never a JSON number."
+            "description": "Transfer-log mode only: blocks per log request. Non-negative decimal integer string; never a JSON number."
           },
           "maxRequests": {
             "type": "string",
             "pattern": "^[0-9]+$",
-            "description": "Optional cap on log requests. Non-negative decimal integer string; never a JSON number."
+            "description": "Transfer-log mode only: cap on log requests. Non-negative decimal integer string; never a JSON number."
           },
           "maxTroves": {
             "type": "string",
@@ -429,8 +438,7 @@
         },
         "required": [
           "branch",
-          "owner",
-          "fromBlock"
+          "owner"
         ],
         "additionalProperties": false
       }
@@ -514,6 +522,173 @@
         },
         "required": [
           "branch"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_governance_state",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Read Liquity V2 Governance state at one block: current epoch and timing (weekly epochs), whether new votes are still accepted this epoch (after the cutoff only vetoes and resets are), total votes, the voting threshold, BOLD accrued for initiatives, governance parameters, and LQTY staked in V1. Uses no event logs, so it works on any RPC plan.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_initiative_states",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Read the state of up to 25 Liquity V2 governance initiatives given by address: registered or not, status (warmUp, skip, claimable, claimed, unregisterable, disabled), claimable BOLD, and vote and veto totals. Governance keeps no on-chain list of initiatives, so you must supply addresses (find them in Liquity's docs or the governance app). Uses no event logs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "initiatives": {
+            "type": "string",
+            "pattern": "^\\s*0x[0-9a-fA-F]{40}(\\s*,\\s*0x[0-9a-fA-F]{40})*\\s*$",
+            "description": "Initiative addresses: comma-separated 0x addresses (spaces after commas are fine), at most 25."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "initiatives"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_governance_position",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Read a wallet's Liquity V2 LQTY staking and governance position at one block: its UserProxy address and whether it exists, LQTY staked, pending V1 LUSD and ETH rewards, unallocated and allocated LQTY, voting power from the contract's own calculation, and optionally its allocations to given initiatives. Uses no event logs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "Wallet address (0x-prefixed, 20 bytes)."
+          },
+          "initiatives": {
+            "type": "string",
+            "pattern": "^\\s*0x[0-9a-fA-F]{40}(\\s*,\\s*0x[0-9a-fA-F]{40})*\\s*$",
+            "description": "Optional initiative addresses to show this wallet's allocations for: comma-separated 0x addresses (spaces after commas are fine), at most 25."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_branch_history",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Sampled history of one branch: oracle price, total collateral and debt, total collateral ratio and Stability Pool deposits at evenly spaced past blocks (default 8 samples over 30 days; at most 12 samples and 365 days). Uses block-pinned state reads, no event logs, so it works on free RPC plans that serve old state. It is a sample, not a full series: it can miss changes between samples. Failed samples are reported per point.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "daysBack": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "How far back, in days (1-365); default 30. Non-negative decimal integer string; never a JSON number."
+          },
+          "samples": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Number of sample points (2-12); default 8. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "branch"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_trove_history",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Sampled history of one Trove: collateral, debt, interest rate, collateral ratio and liquidation price at evenly spaced past blocks (default 8 samples over 30 days). Block-pinned state reads, no event logs. Samples from before the Trove was opened, or after it closed, are marked rather than failing the call. A sample can miss changes between samples.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "daysBack": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "How far back, in days (1-365); default 30. Non-negative decimal integer string; never a JSON number."
+          },
+          "samples": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Number of sample points (2-12); default 8. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "branch",
+          "troveId"
         ],
         "additionalProperties": false
       }
