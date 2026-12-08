@@ -76,7 +76,9 @@ for (const branch of BRANCH_IDS) {
   check(!dep.data.ready && dep.data.steps[0]!.simulation.status === "reverted", "deposit plan from an unfunded wallet is rejected by simulation", dep.data.steps[0]!.simulation.reason ?? "");
   const stake = await planLqtyStake(client, nobody, "1000000000000000000", at); // throws ONCHAIN_MISMATCH if Governance's LQTY differs
   check(stake.data.steps.map((s) => s.functionName).join(",") === "approve,depositLQTY" && stake.data.steps[1]!.simulation.status === "blocked", "stake plan is approve then deposit, deposit blocked until approval", stake.data.steps[0]!.simulation.status);
-  check(!stake.data.ready, "stake plan from a wallet with no LQTY is not ready", stake.data.notReadyReason ?? "");
+  // 10^30 base units (1e12 tokens) exceeds any real balance, so this does not depend on what the burn address happens to hold.
+  const hugeStake = await planLqtyStake(client, nobody, "1000000000000000000000000000000", at);
+  check(!hugeStake.data.ready, "stake plan for more LQTY than exists is not ready", hugeStake.data.notReadyReason ?? "ready was true");
 }
 // Trove plans and watch against a real Trove (taken from the live sorted list), simulated from an unfunded address. Nothing is signed or sent.
 {
@@ -89,8 +91,8 @@ for (const branch of BRANCH_IDS) {
     const id = first.id;
     const watch = await getTroveWatch(client, "WETH", id, at);
     check(["healthy", "caution", "danger", "liquidatable", "zombie"].includes(watch.data.status) && watch.data.alerts.length > 0, "Trove watch returns a status and alert for a live Trove", watch.data.status);
-    const add = await planTroveAddCollateral(client, "WETH", nobody, id, "1000000000000000", at);
-    check(!add.data.ready && add.data.impact !== null, "add-collateral plan from an unfunded wallet is not ready and shows impact", add.data.notReadyReason ?? "");
+    const add = await planTroveAddCollateral(client, "WETH", nobody, id, "1000000000000000000000000000000", at);
+    check(!add.data.ready && add.data.impact !== null, "add-collateral plan for more WETH than exists is not ready and shows impact", add.data.notReadyReason ?? "ready was true");
     const borrow = await planTroveBorrow(client, "WETH", nobody, id, "1000000000000000000", at);
     check(!borrow.data.ready, "borrow plan by a non-owner is blocked", borrow.data.notReadyReason ?? "");
     const rate = await planTroveChangeRate(client, "WETH", nobody, id, "50000000000000000", at);
