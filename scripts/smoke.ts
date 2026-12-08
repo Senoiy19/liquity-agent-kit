@@ -4,7 +4,7 @@
  * Confirms every address in the registry has contract code and that each branch's readers return sane values.
  */
 import { getAddress } from "viem";
-import { BRANCH_IDS, createLiquityClient, getBoldTokenInfo, getBranchParameters, getBranchHistory, getBranchPrice, getGovernancePosition, LQTY_TOKEN_MAINNET, planLqtyStake, planStabilityPoolDeposit, planTroveAddCollateral, planTroveBorrow, planTroveChangeRate, getTroveWatch, getGovernanceState, getSortedTrovesPage, getStabilityPoolState, getTroveRedemptionPosition, LIQUITY_V2_MAINNET } from "../src/index.js";
+import { BRANCH_IDS, createLiquityClient, getBoldTokenInfo, getBranchParameters, getBranchHistory, getBranchPrice, getGovernancePosition, LQTY_TOKEN_MAINNET, planLqtyStake, planStabilityPoolDeposit, planTroveAddCollateral, planTroveBorrow, planTroveOpen, getTroveDelegation, planTroveSetRemoveManager, planTroveRevokeHelpers, planTroveChangeRate, getTroveWatch, getGovernanceState, getSortedTrovesPage, getStabilityPoolState, getTroveRedemptionPosition, LIQUITY_V2_MAINNET } from "../src/index.js";
 
 const rpcUrl = process.env.ETH_RPC_URL;
 if (!rpcUrl) { console.error("Set ETH_RPC_URL."); process.exit(2); }
@@ -93,11 +93,25 @@ for (const branch of BRANCH_IDS) {
     check(["healthy", "caution", "danger", "liquidatable", "zombie"].includes(watch.data.status) && watch.data.alerts.length > 0, "Trove watch returns a status and alert for a live Trove", watch.data.status);
     const add = await planTroveAddCollateral(client, "WETH", nobody, id, "1000000000000000000000000000000", at);
     check(!add.data.ready && add.data.impact !== null, "add-collateral plan for more WETH than exists is not ready and shows impact", add.data.notReadyReason ?? "ready was true");
+    const delegation = await getTroveDelegation(client, "WETH", id, at);
+    check(delegation.data.powers.length === 3, "Trove delegation read returns three role descriptions for a live Trove", `add=${delegation.data.addManager} remove=${delegation.data.removeManager?.manager ?? "none"} rate=${delegation.data.rateDelegate?.account ?? "none"}`);
+    const helper = await planTroveSetRemoveManager(client, "WETH", nobody, id, "0x00000000000000000000000000000000000000aa", at);
+    check(!helper.data.ready && /Only the Trove's owner/.test(helper.data.notReadyReason ?? ""), "remove-manager plan by a non-owner is blocked", helper.data.notReadyReason ?? "ready was true");
+    const revoke = await planTroveRevokeHelpers(client, "WETH", nobody, id, at);
+    check(!revoke.data.ready, "revoke-helpers plan by a non-owner is blocked", revoke.data.notReadyReason ?? "ready was true");
     const borrow = await planTroveBorrow(client, "WETH", nobody, id, "1000000000000000000", at);
     check(!borrow.data.ready, "borrow plan by a non-owner is blocked", borrow.data.notReadyReason ?? "");
     const rate = await planTroveChangeRate(client, "WETH", nobody, id, "50000000000000000", at);
     check(!rate.data.ready, "rate-change plan by a non-owner is blocked", rate.data.notReadyReason ?? "");
   }
+}
+// Open-Trove plans: simulated live on every branch from the burn address with an impossible amount, so nothing depends on its balances.
+for (const branch of BRANCH_IDS) {
+  const at = { blockNumber: bold.provenance.blockNumber };
+  const nobody = getAddress("0x000000000000000000000000000000000000dEaD");
+  const open = await planTroveOpen(client, branch, nobody, { collateral: "1000000000000000000000000000000", debt: "3000000000000000000000", annualInterestRate: "50000000000000000" }, at);
+  const names = open.data.steps.map((s) => s.functionName).join(",");
+  check(!open.data.ready && names.endsWith("openTrove") && open.data.steps.every((s) => s.contract !== "BorrowerOperations" || s.simulation.status === "blocked" || s.simulation.status === "reverted"), `${branch} open-Trove plan builds (${names}) and is not ready for an impossible amount`, open.data.notReadyReason ?? "ready was true");
 }
 console.log(failures === 0 ? "\nAll live checks passed." : `\n${failures} live check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

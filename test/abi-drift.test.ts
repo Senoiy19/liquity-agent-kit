@@ -8,6 +8,7 @@ import { collateralRegistryReadAbi, multiTroveGetterAbi } from "../src/abis/mult
 import { priceFeedAbi } from "../src/abis/price-feed.js";
 import { stabilityPoolReadAbi } from "../src/abis/stability-pool.js";
 import { borrowerOperationsWriteAbi, stabilityPoolWriteAbi } from "../src/abis/write.js";
+import { delegationReadAbi } from "../src/abis/delegation.js";
 import { hintHelpersReadAbi, sortedTrovesReadAbi } from "../src/abis/hints.js";
 import { erc721TransferEvent, troveNftReadAbi } from "../src/abis/trove-nft.js";
 import { troveManagerReadAbi } from "../src/abis/trove-manager.js";
@@ -28,6 +29,7 @@ const groups: Record<string, readonly AbiFn[]> = {
   stabilityPoolWriteAbi: stabilityPoolWriteAbi as readonly AbiFn[],
   borrowerOperationsWriteAbi: borrowerOperationsWriteAbi as readonly AbiFn[],
   hintHelpersReadAbi: hintHelpersReadAbi as readonly AbiFn[],
+  delegationReadAbi: delegationReadAbi as readonly AbiFn[],
   sortedTrovesReadAbi: sortedTrovesReadAbi as readonly AbiFn[],
   multiTroveGetterAbi: multiTroveGetterAbi as readonly AbiFn[],
   collateralRegistryReadAbi: collateralRegistryReadAbi as readonly AbiFn[]

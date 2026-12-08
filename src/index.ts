@@ -14,3 +14,4 @@ export * from "./evm/doctor.js";
 export * from "./evm/history.js";
 export * from "./evm/plans.js";
 export * from "./evm/watch.js";
+export * from "./evm/delegation.js";

@@ -66,7 +66,7 @@ describe("withdraw collateral plan", () => {
   });
   it("is owner-only", async () => {
     const { client } = setup();
-    expect((await planTroveWithdrawCollateral(client, "WETH", OTHER, TROVE_ID, "1")).data.notReadyReason).toMatch(/does not own the Trove/);
+    expect((await planTroveWithdrawCollateral(client, "WETH", OTHER, TROVE_ID, "1")).data.notReadyReason).toMatch(/neither the Trove.s owner .* nor a helper/);
   });
 });
 
@@ -175,9 +175,9 @@ describe("Trove plans: safety", () => {
     const { encodeFunctionData } = await import("viem");
     const forged = (spender: Address) => ({ ...approve, data: encodeFunctionData({ abi: erc20ApproveAbi, functionName: "approve", args: [spender, E18] }) });
     expect(() => assertPlanStepAllowed(approve)).not.toThrow();
-    expect(() => assertPlanStepAllowed(forged(OTHER))).toThrow(/BorrowerOperations as spender/);
-    expect(() => assertPlanStepAllowed(forged(getAddress(getBranchDeployment("wstETH").contracts.borrowerOperations)))).toThrow(/BorrowerOperations as spender/);
-    expect(() => assertPlanStepAllowed({ ...approve, to: getAddress(getBranchDeployment("wstETH").collateralToken) })).toThrow(/BorrowerOperations as spender/);
+    expect(() => assertPlanStepAllowed(forged(OTHER))).toThrow(/matching branch/);
+    // WETH may name another branch's BorrowerOperations (the gas compensation when opening there); see test/trove-open.test.ts.
+    expect(() => assertPlanStepAllowed({ ...approve, to: getAddress(getBranchDeployment("wstETH").collateralToken) })).toThrow(/matching branch/);
   });
   it("rejects BorrowerOperations calls that are not on the list, or aimed elsewhere", async () => {
     const { client } = setup();

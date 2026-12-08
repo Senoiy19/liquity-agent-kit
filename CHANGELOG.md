@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0
+
+- Helper-wallet delegation, using Liquity's own permissions. New read tool `liquity_get_trove_delegation` and four unsigned plan tools: `liquity_plan_trove_set_add_manager`, `_set_remove_manager`, `_set_rate_delegate`, `_revoke_helpers`. Owner only.
+- Roles are narrow and described in plain language: an add manager can only give money to a Trove (but setting one blocks everyone else from topping up); a rate delegate can change the rate only inside a range and period; a remove manager can withdraw, borrow and close, with all proceeds forced to the owner (the kit refuses any other receiver).
+- Existing Trove plans now work when signed by a helper: a remove manager may plan withdraw/borrow, a rate delegate may plan rate changes inside its range, and an add-manager restriction is reported before you sign. Close stays owner-only.
+- Allowlist is now eighteen calls. Upstream signature check covers the new write calls and the delegation getters (51 functions). Tool count 34 -> 39.
+
+## 0.7.0
+
+- Added `liquity_plan_trove_open` (unsigned): opens a new Trove owned by the signer with no managers or receiver. Handles the collateral approval and the separate 0.0375 WETH gas-compensation approval that non-WETH branches need, computes hints and the upfront fee on-chain, enforces minimum debt and ratio checks, and reports the Trove ID it will get.
+- Allowlist is now fourteen calls (`openTrove`). `openTrove` is rejected unless the Trove owner is the signer and every manager/receiver is zero. WETH may be approved to another branch's BorrowerOperations, only for the gas compensation.
+- Upstream signature check now covers `openTrove` and `predictOpenTroveUpfrontFee` (43 functions). Tool count 33 -> 34.
+
 ## 0.6.0
 
 - Added six **Trove maintenance plan** tools (unsigned): `liquity_plan_trove_add_collateral`, `_withdraw_collateral`, `_borrow`, `_repay`, `_change_rate`, `_close`. Each simulates from the owner's address at one pinned block and reports the collateral ratio and liquidation price before and after.

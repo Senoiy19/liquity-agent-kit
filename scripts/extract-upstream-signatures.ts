@@ -17,6 +17,7 @@ import { borrowerOperationsReadAbi } from "../src/abis/borrower-operations.js";
 import { priceFeedAbi } from "../src/abis/price-feed.js";
 import { stabilityPoolReadAbi } from "../src/abis/stability-pool.js";
 import { borrowerOperationsWriteAbi, stabilityPoolWriteAbi } from "../src/abis/write.js";
+import { delegationReadAbi } from "../src/abis/delegation.js";
 import { hintHelpersReadAbi, sortedTrovesReadAbi } from "../src/abis/hints.js";
 import { troveManagerReadAbi } from "../src/abis/trove-manager.js";
 import { abiFunctions, type AbiFn } from "./lib/abi-signature.js";
@@ -27,7 +28,8 @@ const GROUPS: Record<string, { abi: readonly AbiFn[]; sources: string[] }> = {
   priceFeedAbi: { abi: priceFeedAbi as readonly AbiFn[], sources: ["Interfaces/IPriceFeed.sol", "Interfaces/IMainnetPriceFeed.sol", "PriceFeeds/MainnetPriceFeedBase.sol"] },
   stabilityPoolReadAbi: { abi: stabilityPoolReadAbi as readonly AbiFn[], sources: ["Interfaces/IStabilityPool.sol", "StabilityPool.sol"] },
   stabilityPoolWriteAbi: { abi: stabilityPoolWriteAbi as readonly AbiFn[], sources: ["Interfaces/IStabilityPool.sol", "StabilityPool.sol"] },
-  borrowerOperationsWriteAbi: { abi: borrowerOperationsWriteAbi as readonly AbiFn[], sources: ["Interfaces/IBorrowerOperations.sol", "BorrowerOperations.sol"] },
+  borrowerOperationsWriteAbi: { abi: borrowerOperationsWriteAbi as readonly AbiFn[], sources: ["Interfaces/IBorrowerOperations.sol", "BorrowerOperations.sol", "Interfaces/IAddRemoveManagers.sol", "Dependencies/AddRemoveManagers.sol"] },
+  delegationReadAbi: { abi: delegationReadAbi as readonly AbiFn[], sources: ["Interfaces/IBorrowerOperations.sol", "BorrowerOperations.sol", "Interfaces/IAddRemoveManagers.sol", "Dependencies/AddRemoveManagers.sol"] },
   hintHelpersReadAbi: { abi: hintHelpersReadAbi as readonly AbiFn[], sources: ["Interfaces/IHintHelpers.sol", "HintHelpers.sol"] },
   sortedTrovesReadAbi: { abi: sortedTrovesReadAbi as readonly AbiFn[], sources: ["Interfaces/ISortedTroves.sol", "SortedTroves.sol"] },
   multiTroveGetterAbi: { abi: multiTroveGetterAbi as readonly AbiFn[], sources: ["Interfaces/IMultiTroveGetter.sol", "MultiTroveGetter.sol"] },

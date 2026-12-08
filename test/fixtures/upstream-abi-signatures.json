@@ -46,10 +46,22 @@
    "withdrawBold": "withdrawBold(uint256,uint256,uint256)->()|nonpayable",
    "repayBold": "repayBold(uint256,uint256)->()|nonpayable",
    "adjustTroveInterestRate": "adjustTroveInterestRate(uint256,uint256,uint256,uint256,uint256)->()|nonpayable",
+   "openTrove": "openTrove(address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,address,address,address)->(uint256)|nonpayable",
+   "setAddManager": "setAddManager(uint256,address)->()|nonpayable",
+   "setRemoveManagerWithReceiver": "setRemoveManagerWithReceiver(uint256,address,address)->()|nonpayable",
+   "setInterestIndividualDelegate": "setInterestIndividualDelegate(uint256,address,uint128,uint128,uint256,uint256,uint256,uint256,uint256)->()|nonpayable",
+   "removeInterestIndividualDelegate": "removeInterestIndividualDelegate(uint256)->()|nonpayable",
    "closeTrove": "closeTrove(uint256)->()|nonpayable"
+  },
+  "delegationReadAbi": {
+   "addManagerOf": "addManagerOf(uint256)->(address)|view",
+   "removeManagerReceiverOf": "removeManagerReceiverOf(uint256)->(address,address)|view",
+   "getInterestIndividualDelegateOf": "getInterestIndividualDelegateOf(uint256)->((address,uint128,uint128,uint256))|view",
+   "interestBatchManagerOf": "interestBatchManagerOf(uint256)->(address)|view"
   },
   "hintHelpersReadAbi": {
    "getApproxHint": "getApproxHint(uint256,uint256,uint256,uint256)->(uint256,uint256,uint256)|view",
+   "predictOpenTroveUpfrontFee": "predictOpenTroveUpfrontFee(uint256,uint256,uint256)->(uint256)|view",
    "predictAdjustTroveUpfrontFee": "predictAdjustTroveUpfrontFee(uint256,uint256,uint256)->(uint256)|view",
    "predictAdjustInterestRateUpfrontFee": "predictAdjustInterestRateUpfrontFee(uint256,uint256,uint256)->(uint256)|view"
   },

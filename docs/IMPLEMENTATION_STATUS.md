@@ -1,4 +1,8 @@
-# Implementation and verification status (v0.6.0, unreleased)
+# Implementation and verification status (v0.8.0, unreleased)
+
+## v0.7.0 and v0.8.0: open-Trove and helper-wallet plans
+
+`liquity_plan_trove_open`, `liquity_get_trove_delegation` and four delegation plan tools. Verified by mock-chain tests (239 in total, including forged-step attempts), ABI drift against upstream Solidity (51 functions) and permission rules read from `AddRemoveManagers.sol` and `BorrowerOperations.sol`. **Live smoke checks for these are new and not yet run.** No plan has been signed or sent.
 
 ## v0.6.0: Trove maintenance plans and watch
 

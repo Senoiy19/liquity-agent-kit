@@ -42,14 +42,15 @@ describe("trove watch", () => {
 });
 describe("trove tools", () => {
   it("are registered with no target-address field and plan side effects", () => {
-    const names = ["add_collateral", "withdraw_collateral", "borrow", "repay", "change_rate", "close"].map((n) => `liquity_plan_trove_${n}`);
+    const names = ["set_add_manager", "set_remove_manager", "set_rate_delegate", "revoke_helpers", "open", "add_collateral", "withdraw_collateral", "borrow", "repay", "change_rate", "close"].map((n) => `liquity_plan_trove_${n}`);
     for (const n of names) {
       const t = agentTools.find((x) => x.name === n)!;
       expect(t, n).toBeDefined();
       expect(t.sideEffects).toBe("plan");
-      expect(Object.keys(t.inputSchema.properties).some((k) => /^(to|target|spender|receiver|recipient)$/i.test(k))).toBe(false);
+      expect(Object.keys(t.inputSchema.properties).some((k) => /^(to|target|spender|receiver|recipient|token|contract)$/i.test(k))).toBe(false);
     }
     expect(agentTools.find((x) => x.name === "liquity_watch_trove")!.sideEffects).toBe("read");
+    expect(agentTools.find((x) => x.name === "liquity_get_trove_delegation")!.sideEffects).toBe("read");
   });
   it("executes repay and watch through executeTool", async () => {
     const { p, client } = setup(); p.boldBalance.set(OWNER.toLowerCase(), 500n * E18);

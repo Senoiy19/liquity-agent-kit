@@ -21,7 +21,7 @@ Every exposed capability must declare one of:
 ## Rules for `plan` tools (v0.5.0)
 
 - A plan is call data plus a simulation. It is never signed, sent or stored by the kit.
-- Only the calls in `PLAN_ALLOWLIST` (`src/evm/plans.ts`) can be built: thirteen calls, each tested. Widening the list is a deliberate, reviewed change with its own tests.
+- Only the calls in `PLAN_ALLOWLIST` (`src/evm/plans.ts`) can be built: eighteen calls, each tested. Widening the list is a deliberate, reviewed change with its own tests.
 - Target addresses come from the verified manifest, never from tool input. Tool schemas contain no `to`/`target` field.
 - Every finished step is re-checked by `assertPlanStepAllowed` (target, function, zero value, approval spender) before it is returned.
 - A step that reverts in simulation makes the plan not `ready`; a step that cannot be simulated yet is marked `blocked`, never `ok`.

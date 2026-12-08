@@ -367,3 +367,18 @@ export interface TroveWatch {
   alerts: TroveWatchAlert[];
   suggestions: TroveWatchSuggestion[];
 }
+
+/** Who may act on a Trove besides its owner, as stored in BorrowerOperations. Zero addresses are reported as null. */
+export interface TroveDelegation {
+  branch: BranchId; troveId: bigint; owner: Address;
+  /** null = nobody restricted: ANY address may add collateral or repay. Equal to the owner = nobody but the owner (and a remove manager). */
+  addManager: Address | null;
+  /** May withdraw collateral, borrow and CLOSE the Trove. Funds go to `receiver` (the owner when none is set). */
+  removeManager: { manager: Address; receiver: Address } | null;
+  /** May change the interest rate within [minRate, maxRate], at most once per `minChangePeriodSeconds`. */
+  rateDelegate: { account: Address; minRate: bigint; maxRate: bigint; minChangePeriodSeconds: bigint } | null;
+  /** Set when the Trove sits in an interest batch (a batch manager then controls its rate). */
+  batchManager: Address | null;
+  /** Plain-language description of what each configured helper can and cannot do. */
+  powers: string[];
+}

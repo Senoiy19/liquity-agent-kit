@@ -10,7 +10,8 @@ import {
   getTrove, getTroveHealth, getWalletTroves, getWalletTroveDetails, getSortedTrovesPage, getTroveRedemptionPosition, analyzeBranchInterestRates,
   getGovernanceState, getInitiativeStates, getGovernancePosition
 } from "../evm/reads.js";
-import { planTroveAddCollateral, planTroveBorrow, planTroveChangeRate, planTroveClose, planTroveRepay, planTroveWithdrawCollateral, planLqtyStake, planLqtyUnstake, planStabilityPoolClaim, planStabilityPoolDeposit, planStabilityPoolWithdraw } from "../evm/plans.js";
+import { getTroveDelegation } from "../evm/delegation.js";
+import { planTroveSetAddManager, planTroveSetRateDelegate, planTroveSetRemoveManager, planTroveRevokeHelpers, planTroveOpen, planTroveAddCollateral, planTroveBorrow, planTroveChangeRate, planTroveClose, planTroveRepay, planTroveWithdrawCollateral, planLqtyStake, planLqtyUnstake, planStabilityPoolClaim, planStabilityPoolDeposit, planStabilityPoolWithdraw } from "../evm/plans.js";
 import { getTroveWatch } from "../evm/watch.js";
 import { getBranchHistory, getTroveHistory, HISTORY_MAX_DAYS, HISTORY_MAX_SAMPLES } from "../evm/history.js";
 
@@ -307,6 +308,10 @@ function troveTools(base: { group: "plan"; sideEffects: "plan"; requiresClient: 
   const common = { branch: branchProp, owner, troveId: uintProp("Trove NFT ID"), blockNumber: blockProp };
   const feeOpts = (a: Record<string, unknown>) => ({ ...opt(a), ...(a.maxUpfrontFee === undefined ? {} : { maxUpfrontFee: String(a.maxUpfrontFee) }) });
   return [
+    { ...base, name: "liquity_plan_trove_open",
+      description: `Prepare (not send) opening a NEW Trove on a branch via openTrove: deposit collateral, borrow BOLD at a chosen annual rate. The Trove is owned by the signing wallet with no managers or receiver. Needs the collateral token plus 0.0375 WETH gas compensation (as ERC-20 WETH, refunded on close), so up to two exact-amount approvals come first. Computes sorted-list hints and the upfront fee on-chain, enforces the 2000 BOLD minimum debt and the branch minimum ratio, and shows the Trove ID it will get. ${PLAN_NOTE}`,
+      inputSchema: schema({ branch: branchProp, owner, collateral: amount("Collateral to deposit"), debt: amount("BOLD to borrow (before the upfront fee)"), annualInterestRate: { type: "string", pattern: UINT, description: "Annual interest rate, 1e18 = 100%, between 0.5% and 250%. A lower rate costs less but is redeemed first." }, ownerIndex: { type: "string", pattern: UINT, description: "Optional index making the Trove ID unique per wallet. Default: the first unused one." }, maxUpfrontFee: fee, blockNumber: blockProp }, ["branch", "owner", "collateral", "debt", "annualInterestRate"]),
+      run: (a, c) => planTroveOpen(need(c), parseBranchId(a.branch), parseAddress(a.owner, "owner") as Address, { collateral: parseUint(a.collateral, "collateral"), debt: parseUint(a.debt, "debt"), annualInterestRate: parseUint(a.annualInterestRate, "annualInterestRate"), ...(a.ownerIndex === undefined ? {} : { ownerIndex: String(a.ownerIndex) }), ...(a.maxUpfrontFee === undefined ? {} : { maxUpfrontFee: String(a.maxUpfrontFee) }) }, opt(a)) },
     { ...base, name: "liquity_plan_trove_add_collateral",
       description: `Prepare (not send) adding collateral to a Trove (an approval to BorrowerOperations if needed, then addColl). Anyone may top up a Trove. Shows the collateral ratio before and after. ${PLAN_NOTE}`,
       inputSchema: schema({ ...common, amount: amount("Collateral to add") }, ["branch", "owner", "troveId", "amount"]),
@@ -331,6 +336,26 @@ function troveTools(base: { group: "plan"; sideEffects: "plan"; requiresClient: 
       description: `Prepare (not send) closing a Trove via closeTrove: repays the entire debt from the owner's BOLD and returns the collateral and 0.0375 WETH gas compensation. Owner only; zombie Troves can be closed. ${PLAN_NOTE}`,
       inputSchema: schema(common, ["branch", "owner", "troveId"]),
       run: (a, c) => { const [b, o, id] = t(a); return planTroveClose(need(c), b, o, id, opt(a)); } },
+    { name: "liquity_get_trove_delegation", group: "read", sideEffects: "read", requiresClient: true,
+      description: "Read who may act on a Trove besides its owner: the add manager (who may add collateral or repay; none set means anyone), the remove manager (may withdraw, borrow and close; funds go to the receiver), the interest-rate delegate (rate range and minimum change period) and any interest batch manager. Includes a plain-language description of each helper's powers.",
+      inputSchema: schema({ branch: branchProp, troveId: uintProp("Trove NFT ID"), blockNumber: blockProp }, ["branch", "troveId"]),
+      run: (a, c) => getTroveDelegation(need(c), parseBranchId(a.branch), parseUint(a.troveId, "troveId"), opt(a)) },
+    { ...base, name: "liquity_plan_trove_set_add_manager",
+      description: `Prepare (not send) setting who may add collateral to or repay a Trove (setAddManager). Owner only. WARNING: once set, everyone else is blocked from topping up the Trove; a zero address lifts the restriction. The helper can only give money to the Trove. ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, manager: addressProp("Helper wallet allowed to add collateral or repay, or the zero address to let anyone") }, ["branch", "owner", "troveId", "manager"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveSetAddManager(need(c), b, o, id, parseAddress(a.manager, "manager") as Address, opt(a)); } },
+    { ...base, name: "liquity_plan_trove_set_remove_manager",
+      description: `Prepare (not send) letting a helper wallet withdraw collateral, borrow BOLD and CLOSE a Trove (setRemoveManagerWithReceiver). Owner only. Whatever the helper withdraws is always sent to the owner, never to the helper. It can still borrow up to the minimum ratio, so this is the most powerful helper role; a zero address revokes it. ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, manager: addressProp("Helper wallet to grant withdraw/borrow/close, or the zero address to revoke") }, ["branch", "owner", "troveId", "manager"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveSetRemoveManager(need(c), b, o, id, parseAddress(a.manager, "manager") as Address, opt(a)); } },
+    { ...base, name: "liquity_plan_trove_set_rate_delegate",
+      description: `Prepare (not send) letting a helper wallet change a Trove's interest rate only inside a range and at most once per period (setInterestIndividualDelegate). Owner only; not for Troves in an interest batch. Rates are 1e18 = 100%. The helper cannot withdraw, borrow, add or close. ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, delegate: addressProp("Helper wallet allowed to change the rate"), minRate: { type: "string", pattern: UINT, description: "Lowest rate the helper may set, 1e18 = 100%, at least 0.5%." }, maxRate: { type: "string", pattern: UINT, description: "Highest rate the helper may set, 1e18 = 100%, at most 250%." }, minChangePeriodSeconds: { type: "string", pattern: UINT, description: "Minimum seconds between the helper's rate changes." } }, ["branch", "owner", "troveId", "delegate", "minRate", "maxRate", "minChangePeriodSeconds"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveSetRateDelegate(need(c), b, o, id, parseAddress(a.delegate, "delegate") as Address, { minRate: parseUint(a.minRate, "minRate"), maxRate: parseUint(a.maxRate, "maxRate"), minChangePeriodSeconds: parseUint(a.minChangePeriodSeconds, "minChangePeriodSeconds") }, opt(a)); } },
+    { ...base, name: "liquity_plan_trove_revoke_helpers",
+      description: `Prepare (not send) removing every helper from a Trove in one plan: the remove manager, the rate delegate and the add-manager restriction, only those currently set. Owner only. Afterwards only the owner can withdraw, borrow, close or change the rate, and anyone may add collateral or repay again. ${PLAN_NOTE}`,
+      inputSchema: schema(common, ["branch", "owner", "troveId"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveRevokeHelpers(need(c), b, o, id, opt(a)); } },
     { name: "liquity_watch_trove", group: "read", sideEffects: "read", requiresClient: true,
       description: "Advisory health check of one Trove: status (healthy, caution, danger, liquidatable, zombie), collateral ratio versus the branch minimum, how far the price can fall before liquidation, and suggested actions (collateral to add or BOLD to repay) to reach a target ratio, each naming the plan tool that would prepare it. Read-only; the bands are this kit's convention, not Liquity rules.",
       inputSchema: schema({ branch: branchProp, troveId: uintProp("Trove NFT ID"), targetCollateralRatio: { type: "string", pattern: UINT, description: "Optional target ratio, 1e18 = 100%. Default: branch minimum plus 50 percentage points." }, blockNumber: blockProp }, ["branch", "troveId"]),

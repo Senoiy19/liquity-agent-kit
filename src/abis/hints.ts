@@ -2,6 +2,7 @@
 const u = "uint256" as const;
 export const hintHelpersReadAbi = [
   { type: "function", name: "getApproxHint", stateMutability: "view", inputs: [{ name: "_collIndex", type: u }, { name: "_interestRate", type: u }, { name: "_numTrials", type: u }, { name: "_inputRandomSeed", type: u }], outputs: [{ name: "hintId", type: u }, { name: "diff", type: u }, { name: "latestRandomSeed", type: u }] },
+  { type: "function", name: "predictOpenTroveUpfrontFee", stateMutability: "view", inputs: [{ name: "_collIndex", type: u }, { name: "_borrowedAmount", type: u }, { name: "_interestRate", type: u }], outputs: [{ type: u }] },
   { type: "function", name: "predictAdjustTroveUpfrontFee", stateMutability: "view", inputs: [{ name: "_collIndex", type: u }, { name: "_troveId", type: u }, { name: "_debtIncrease", type: u }], outputs: [{ type: u }] },
   { type: "function", name: "predictAdjustInterestRateUpfrontFee", stateMutability: "view", inputs: [{ name: "_collIndex", type: u }, { name: "_troveId", type: u }, { name: "_newInterestRate", type: u }], outputs: [{ type: u }] }
 ] as const;

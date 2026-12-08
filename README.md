@@ -2,7 +2,7 @@
 
 **A developer toolkit for building AI agents and applications that understand and integrate with Liquity.**
 
-> Status: v0.6.0 (unreleased). Free-tier Liquity V2 reads, sampled history, V2 governance and staking reads, and **unsigned** transaction plans (Stability Pool deposit/withdraw/claim, LQTY stake/unstake, Trove add/withdraw collateral, borrow, repay, change rate, close) and a Trove watch advisory. 33 agent tools and a stdio MCP server, covered by 170+ tests against a mock JSON-RPC node. The kit never holds keys, signs or sends. Verified live on Ethereum mainnet (Alchemy Free): `npm run smoke` (as of v0.4.0: contracts, core reads, governance and staking reads, sampled branch history), `npm run doctor`, `npm run live:redemption`, the log-free wallet Trove lookup, and Trove history. **New in v0.5.0/v0.6.0 and not yet exercised live:** the eleven plan tools and the Trove watch (mock-tested, plus new `npm run smoke` checks that simulate against mainnet). Not audited.
+> Status: v0.8.0 (unreleased). Free-tier Liquity V2 reads, sampled history, V2 governance and staking reads, and **unsigned** transaction plans (Stability Pool deposit/withdraw/claim, LQTY stake/unstake, Trove open, add/withdraw collateral, borrow, repay, change rate, close), helper-wallet delegation plans (add manager, remove manager, rate delegate, revoke) and a Trove watch advisory. 39 agent tools and a stdio MCP server, covered by 170+ tests against a mock JSON-RPC node. The kit never holds keys, signs or sends. Verified live on Ethereum mainnet (Alchemy Free): `npm run smoke` (as of v0.4.0: contracts, core reads, governance and staking reads, sampled branch history), `npm run doctor`, `npm run live:redemption`, the log-free wallet Trove lookup, and Trove history. **Newer and mostly mock-tested:** the plan tools (the v0.5.0 to v0.6.0 ones passed `npm run smoke` live; open-Trove and delegation checks are new in v0.7.0/v0.8.0) (mock-tested, plus new `npm run smoke` checks that simulate against mainnet). Not audited.
 >
 > **Unofficial.** This project is not published by, affiliated with or endorsed by Liquity. Outputs are point-in-time reads, not financial advice or redemption forecasts; verify anything you rely on.
 
@@ -118,7 +118,7 @@ See [the product specification](docs/PRODUCT_SPEC.md), [architecture](docs/ARCHI
 
 The `liquity_plan_*` tools prepare a transaction and simulate it from your wallet address; they never sign or send. You review the target contract, function, amounts and simulation result, then sign in your own wallet.
 
-- **Fixed allowlist:** only thirteen calls can ever appear: Stability Pool `provideToSP`, `withdrawFromSP`, `claimAllCollGains`; Governance `depositLQTY`, `withdrawLQTY`; BorrowerOperations `addColl`, `withdrawColl`, `withdrawBold`, `repayBold`, `adjustTroveInterestRate`, `closeTrove`; and `approve` on LQTY (to your own UserProxy) or on the branch collateral token (to that branch's BorrowerOperations).
+- **Fixed allowlist:** only eighteen calls can ever appear: Stability Pool `provideToSP`, `withdrawFromSP`, `claimAllCollGains`; Governance `depositLQTY`, `withdrawLQTY`; BorrowerOperations `openTrove`, `addColl`, `withdrawColl`, `withdrawBold`, `repayBold`, `adjustTroveInterestRate`, `closeTrove`, `setAddManager`, `setRemoveManagerWithReceiver` (receiver must be you), `setInterestIndividualDelegate`, `removeInterestIndividualDelegate`; and `approve` on LQTY (to your own UserProxy) or on the branch collateral token (to that branch's BorrowerOperations).
 - **Targets are not user input:** contract addresses come from the verified manifest. The only address inside a plan is the LQTY approval spender, which must be your own Governance UserProxy, and approvals are for the exact amount, never unlimited.
 - **No ETH value** in any step. Amounts must be positive and fit `uint256`.
 - **Simulation:** each step is run as an `eth_call` from the owner at one pinned block. A step that would revert is reported with the reason and the plan is not `ready`. A step that depends on an earlier one (the deposit after the LQTY approval) is marked `blocked`; re-run the plan after the approval confirms.
@@ -201,6 +201,12 @@ All integers cross the tool boundary as decimal strings. Inputs are validated ag
 | `liquity_plan_stability_pool_claim` | plan | Unsigned plan to claim stashed collateral (only valid with no deposit) |
 | `liquity_plan_lqty_stake` | plan | Unsigned plan to stake LQTY in V2 Governance: exact-amount approval to your own UserProxy, then deposit |
 | `liquity_plan_lqty_unstake` | plan | Unsigned plan to unstake unallocated LQTY |
+| `liquity_get_trove_delegation` | read | Who may act on a Trove besides its owner (add manager, remove manager, rate delegate), in plain language |
+| `liquity_plan_trove_set_add_manager` | plan | Unsigned plan to restrict who may add collateral or repay (warning: blocks everyone else) |
+| `liquity_plan_trove_set_remove_manager` | plan | Unsigned plan to let a helper wallet withdraw, borrow and close; funds always go to you |
+| `liquity_plan_trove_set_rate_delegate` | plan | Unsigned plan to let a helper change the interest rate within a range and period |
+| `liquity_plan_trove_revoke_helpers` | plan | Unsigned plan to remove every helper from a Trove |
+| `liquity_plan_trove_open` | plan | Unsigned plan to open a new Trove: approvals (collateral and 0.0375 WETH gas compensation), hints, fee cap, owner is you, no managers |
 | `liquity_plan_trove_add_collateral` | plan | Unsigned plan to add collateral to a Trove (approval if needed), with ratio before/after |
 | `liquity_plan_trove_withdraw_collateral` | plan | Unsigned plan to withdraw collateral; blocked below the minimum ratio |
 | `liquity_plan_trove_borrow` | plan | Unsigned plan to borrow more BOLD, with the upfront fee and a cap |
