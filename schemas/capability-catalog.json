@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Liquity Agent Kit capability catalog",
   "description": "Generated from src/agent-tools/tools.ts. Every entry is implemented; do not edit by hand (npm run catalog).",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "protocolScope": [
     "Liquity V2"
   ],
@@ -14,7 +14,7 @@
   "conventions": {
     "integers": "All token amounts, prices and block numbers are decimal strings of base-unit integers. Amounts and prices are scaled 1e18; ratios and rates use 1e18 = 100%.",
     "results": "Read tools return { data, provenance, warnings }. Failures return { ok: false, error: { code, message } }.",
-    "sideEffects": "read = reads chain state; compute = local deterministic calculation or static data. No tool signs or sends transactions."
+    "sideEffects": "read = reads chain state; compute = local deterministic calculation or static data; plan = reads chain state and returns an UNSIGNED transaction plan (call data plus simulation). No tool signs, sends or holds keys."
   },
   "capabilities": [
     {
@@ -679,6 +679,551 @@
             "type": "string",
             "pattern": "^[0-9]+$",
             "description": "Number of sample points (2-12); default 8. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "branch",
+          "troveId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_stability_pool_deposit",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) a Stability Pool deposit of BOLD on a branch via provideToSP. Simulated from the owner's address at one pinned block; checks the wallet's BOLD balance. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "BOLD to deposit in base units (decimal string, 1e18 = 1 token), greater than zero."
+          },
+          "claimRewards": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "true: send pending yield and collateral gains to the wallet; false (default): keep yield in the deposit and stash collateral gains in the pool."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_stability_pool_withdraw",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) a Stability Pool withdrawal via withdrawFromSP. The contract caps the withdrawal at the compounded deposit and rejects withdrawals that leave the pool below its minimum. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "BOLD to withdraw in base units (decimal string, 1e18 = 1 token), greater than zero."
+          },
+          "claimRewards": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "true: send pending yield and collateral gains to the wallet; false (default): keep yield in the deposit and stash collateral gains in the pool."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_stability_pool_claim",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) a claim of stashed collateral via claimAllCollGains. The contract only allows this when the address has no deposit left in that pool. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "branch",
+          "owner"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_lqty_stake",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) staking LQTY in Liquity V2 Governance: an approval of exactly the amount to the owner's own Governance UserProxy (skipped if the allowance already covers it), then depositLQTY. The deposit step cannot be simulated until the approval is mined, so it is marked blocked; re-run the plan after the approval confirms. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "LQTY to stake in base units (decimal string, 1e18 = 1 token), greater than zero."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "owner",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_lqty_unstake",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) unstaking LQTY from Liquity V2 Governance via withdrawLQTY. Only unallocated LQTY can be withdrawn; LQTY allocated to initiatives must be reset first, which this kit does not plan. The call also sends pending V1 staking rewards to the wallet. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "LQTY to unstake in base units (decimal string, 1e18 = 1 token), greater than zero."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "owner",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_trove_add_collateral",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) adding collateral to a Trove (an approval to BorrowerOperations if needed, then addColl). Anyone may top up a Trove. Shows the collateral ratio before and after. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Collateral to add in base units (decimal string, 1e18 = 1 token), greater than zero."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "troveId",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_trove_withdraw_collateral",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) withdrawing collateral from a Trove via withdrawColl. Owner only; blocked if the result would fall below the branch minimum collateral ratio. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Collateral to withdraw in base units (decimal string, 1e18 = 1 token), greater than zero."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "troveId",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_trove_borrow",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) borrowing more BOLD against a Trove via withdrawBold. Owner only. Includes the upfront interest fee (7 days of interest) with a cap, and enforces the minimum collateral ratio. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "BOLD to borrow in base units (decimal string, 1e18 = 1 token), greater than zero."
+          },
+          "maxUpfrontFee": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional cap on the upfront interest fee in BOLD base units. Default: the contract's own prediction plus 10%."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "troveId",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_trove_repay",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) repaying BOLD debt on a Trove via repayBold. Anyone holding BOLD may repay; the remaining debt must stay at or above the 2000 BOLD minimum (use close instead to repay everything). Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "BOLD to repay in base units (decimal string, 1e18 = 1 token), greater than zero."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "troveId",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_trove_change_rate",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) changing a Trove's annual interest rate via adjustTroveInterestRate, with insertion hints computed on-chain. Owner only. Rate is 1e18 = 100%, between 0.5% and 250%. Changing it within a short time of the last change can incur an upfront fee, capped by maxUpfrontFee. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          },
+          "newRate": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "New annual interest rate, 1e18 = 100%."
+          },
+          "maxUpfrontFee": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional cap on the upfront interest fee in BOLD base units. Default: the contract's own prediction plus 10%."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "troveId",
+          "newRate"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_plan_trove_close",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) closing a Trove via closeTrove: repays the entire debt from the owner's BOLD and returns the collateral and 0.0375 WETH gas compensation. Owner only; zombie Troves can be closed. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "branch",
+          "owner",
+          "troveId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_watch_trove",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Advisory health check of one Trove: status (healthy, caution, danger, liquidatable, zombie), collateral ratio versus the branch minimum, how far the price can fall before liquidation, and suggested actions (collateral to add or BOLD to repay) to reach a target ratio, each naming the plan tool that would prepare it. Read-only; the bands are this kit's convention, not Liquity rules.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "enum": [
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Collateral branch."
+          },
+          "troveId": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Trove NFT ID. Non-negative decimal integer string; never a JSON number."
+          },
+          "targetCollateralRatio": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional target ratio, 1e18 = 100%. Default: branch minimum plus 50 percentage points."
           },
           "blockNumber": {
             "type": "string",

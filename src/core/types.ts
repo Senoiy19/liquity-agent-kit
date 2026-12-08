@@ -300,3 +300,70 @@ export interface TroveHistoryPoint extends HistoryPointBase {
   collateralRatio: bigint | null; liquidationPrice: bigint | null; isBelowMcr: boolean | null;
 }
 export interface TroveHistory { branch: BranchId; troveId: bigint; daysBack: number; requestedSamples: number; points: TroveHistoryPoint[]; failedSamples: number; complete: boolean }
+
+/** How a step behaved when simulated as an eth_call from the owner at the pinned block. "blocked" = not simulated because an earlier step must be mined first. */
+export type SimulationStatus = "ok" | "reverted" | "blocked" | "skipped";
+export interface PlanStep {
+  order: number;
+  label: string;
+  contract: "StabilityPool" | "Governance" | "LQTY" | "BorrowerOperations" | "CollateralToken";
+  /** Target contract. Always one of the kit's fixed, verified addresses; never taken from user input. */
+  to: Address;
+  functionName: string;
+  /** Human-readable arguments, bigints as decimal strings. */
+  args: string[];
+  /** Always "0": no plan sends ETH. */
+  valueWei: "0";
+  /** Encoded call data to paste into a wallet or signing tool. */
+  data: `0x${string}`;
+  simulation: { status: SimulationStatus; reason: string | null };
+}
+/** An UNSIGNED transaction plan. The kit never signs or sends; `ready` means every step that could be simulated succeeded. */
+/** Before/after effect of a Trove plan at the pinned block. null fields mean "not applicable" (for example no debt). */
+export interface PlanImpact {
+  collateralBefore: bigint; collateralAfter: bigint;
+  debtBefore: bigint; debtAfter: bigint;
+  collateralRatioBefore: bigint | null; collateralRatioAfter: bigint | null;
+  liquidationPriceBefore: bigint | null; liquidationPriceAfter: bigint | null;
+  /** Branch minimum collateral ratio (MCR); the Trove is liquidatable below it. */
+  minimumCollateralRatio: bigint;
+  /** Oracle price used, 1e18 USD per collateral unit. */
+  price: bigint;
+}
+export interface TransactionPlan {
+  action: string;
+  chainId: 1;
+  from: Address;
+  unsigned: true;
+  summary: string[];
+  steps: PlanStep[];
+  ready: boolean;
+  notReadyReason: string | null;
+  /** Trove plans only: effect on collateral, debt, ratio and liquidation price. null for plans without a Trove. */
+  impact: PlanImpact | null;
+}
+
+export type TroveWatchStatus = "zombie" | "liquidatable" | "danger" | "caution" | "healthy";
+export interface TroveWatchAlert { severity: "info" | "warning" | "critical"; message: string }
+export interface TroveWatchSuggestion {
+  action: "add-collateral" | "repay-debt" | "close";
+  /** The plan tool that prepares this action (an unsigned plan; nothing is sent). */
+  tool: string;
+  /** Amount in base units (collateral or BOLD), or null for close. */
+  amount: bigint | null;
+  resultingCollateralRatio: bigint | null;
+  note: string;
+}
+/** Advisory read of one Trove: where its collateral ratio stands against the branch minimum, and what would restore a target ratio. Not financial advice. */
+export interface TroveWatch {
+  branch: BranchId; troveId: bigint; status: TroveWatchStatus;
+  trove: { status: TroveStatus; collateral: bigint; debt: bigint; annualInterestRate: bigint };
+  price: bigint; collateralRatio: bigint | null; minimumCollateralRatio: bigint; targetCollateralRatio: bigint;
+  /** Collateral ratio minus the minimum, 1e18 = 100 percentage points. null when there is no debt. */
+  bufferToMinimum: bigint | null;
+  /** How far the collateral price can fall before liquidation, as a fraction (1e18 = 100%). null when there is no debt. */
+  priceDropToLiquidation: bigint | null;
+  liquidationPrice: bigint | null;
+  alerts: TroveWatchAlert[];
+  suggestions: TroveWatchSuggestion[];
+}

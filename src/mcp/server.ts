@@ -10,7 +10,7 @@ export interface McpServerOptions {
 }
 
 /** Only tools that cannot change anything on-chain are ever exposed over MCP, regardless of what tools.ts later gains. */
-const SAFE_EFFECTS = new Set<AgentTool["sideEffects"]>(["read", "compute"]);
+const SAFE_EFFECTS = new Set<AgentTool["sideEffects"]>(["read", "compute", "plan"]);
 
 export function exposedTools(client: PublicClient | undefined): AgentTool[] {
   return agentTools.filter((t) => SAFE_EFFECTS.has(t.sideEffects) && (client !== undefined || !t.requiresClient));
@@ -19,7 +19,7 @@ export function exposedTools(client: PublicClient | undefined): AgentTool[] {
 /** MCP server over the shared tool definitions. Same validation, same error codes and same JSON-safe output as executeTool. */
 export function createLiquityMcpServer(options: McpServerOptions = {}): Server {
   const server = new Server(
-    { name: "liquity-agent-kit", version: options.version ?? "0.4.0" },
+    { name: "liquity-agent-kit", version: options.version ?? "0.6.0" },
     { capabilities: { tools: {} } }
   );
 

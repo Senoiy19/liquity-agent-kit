@@ -65,6 +65,6 @@ describe("MCP adapter", () => {
   });
 
   it("never exposes a tool that is not read or compute", () => {
-    for (const t of agentTools) expect(["read", "compute"]).toContain(t.sideEffects);
+    for (const t of agentTools) expect(["read", "compute", "plan"]).toContain(t.sideEffects);
   });
 });

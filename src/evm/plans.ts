@@ -1,0 +1,398 @@
+/**
+ * UNSIGNED transaction plans. This module prepares call data and simulates it; it never holds a key, signs or sends.
+ *
+ * Safety design (each point is tested in test/plans.test.ts):
+ *  1. A closed allowlist: thirteen (contract, function) pairs and nothing else. There is no generic "call anything" path.
+ *  2. Target addresses come from the kit's verified manifest (or, for LQTY, a pinned constant cross-checked against
+ *     Governance on-chain). No address that decides where a call goes is taken from user input.
+ *  3. The only address argument any plan carries is the LQTY `approve` spender, which must equal the owner's own
+ *     Governance UserProxy as derived on-chain. Approvals are for the exact amount, never unlimited.
+ *  4. Every step is simulated as an eth_call from the owner at one pinned block. A step that would revert is reported
+ *     as reverted with the reason; the plan is not "ready".
+ *  5. No step carries ETH value. Amounts must be positive and fit uint256.
+ *  6. Plans are point-in-time previews: state can change before the owner signs.
+ */
+import { decodeFunctionData, encodeFunctionData, formatUnits, getAddress, type Abi, type Address, type Hex, type PublicClient } from "viem";
+import { erc20Abi } from "../abis/erc20.js";
+import { governanceReadAbi } from "../abis/governance.js";
+import { hintHelpersReadAbi, sortedTrovesReadAbi } from "../abis/hints.js";
+import { borrowerOperationsWriteAbi, erc20AllowanceAbi, erc20ApproveAbi, governanceWriteAbi, stabilityPoolWriteAbi } from "../abis/write.js";
+import { LiquityAgentKitError } from "../core/errors.js";
+import { parseBranchId, parseUint } from "../core/branches.js";
+import { collateralRatio, liquidationPrice } from "../core/math.js";
+import { BRANCH_IDS, type BranchId, type PlanImpact, type PlanStep, type ReadResult, type SimulationStatus, type TransactionPlan } from "../core/types.js";
+import { getBranchDeployment, LIQUITY_V2_MAINNET } from "./deployments.js";
+import { pinBlock, parseAddress, provenanceFor } from "./pin.js";
+import { getBranchParameters, getGovernancePosition, getStabilityPoolDeposit, getTroveHealth, resolveCollateralIndex } from "./reads.js";
+
+/** Official LQTY token. Cross-checked against Governance.lqty() on every plan and by `npm run smoke`. */
+export const LQTY_TOKEN_MAINNET: Address = getAddress("0x6DEA81C8171D0bA574754EF6F8b412F2Ed88c54D");
+const MAX_UINT256 = (1n << 256n) - 1n;
+type ContractName = PlanStep["contract"];
+
+/** The complete list of calls a plan may contain. Adding an entry here widens what the kit can ask a wallet to sign. */
+export const PLAN_ALLOWLIST = {
+  "sp.provideToSP": { contract: "StabilityPool", abi: stabilityPoolWriteAbi as Abi, functionName: "provideToSP" },
+  "sp.withdrawFromSP": { contract: "StabilityPool", abi: stabilityPoolWriteAbi as Abi, functionName: "withdrawFromSP" },
+  "sp.claimAllCollGains": { contract: "StabilityPool", abi: stabilityPoolWriteAbi as Abi, functionName: "claimAllCollGains" },
+  "lqty.approve": { contract: "LQTY", abi: erc20ApproveAbi as Abi, functionName: "approve" },
+  "gov.depositLQTY": { contract: "Governance", abi: governanceWriteAbi as Abi, functionName: "depositLQTY" },
+  "gov.withdrawLQTY": { contract: "Governance", abi: governanceWriteAbi as Abi, functionName: "withdrawLQTY" },
+  "bo.addColl": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "addColl" },
+  "bo.withdrawColl": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "withdrawColl" },
+  "bo.withdrawBold": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "withdrawBold" },
+  "bo.repayBold": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "repayBold" },
+  "bo.adjustTroveInterestRate": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "adjustTroveInterestRate" },
+  "bo.closeTrove": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "closeTrove" },
+  "collateral.approve": { contract: "CollateralToken", abi: erc20ApproveAbi as Abi, functionName: "approve" }
+} as const;
+type StepKind = keyof typeof PLAN_ALLOWLIST;
+
+function allowedTargets(contract: ContractName): Set<string> {
+  if (contract === "StabilityPool") return new Set(BRANCH_IDS.map((b) => getAddress(getBranchDeployment(b).contracts.stabilityPool)));
+  if (contract === "Governance") return new Set([getAddress(LIQUITY_V2_MAINNET.shared.governance.address)]);
+  if (contract === "BorrowerOperations") return new Set(BRANCH_IDS.map((b) => getAddress(getBranchDeployment(b).contracts.borrowerOperations)));
+  if (contract === "CollateralToken") return new Set(BRANCH_IDS.map((b) => getAddress(getBranchDeployment(b).collateralToken)));
+  return new Set([LQTY_TOKEN_MAINNET]);
+}
+
+/**
+ * Defence in depth: re-checks a finished step against the allowlist by decoding its call data. Throws if the target,
+ * function, value or (for approvals) spender is not exactly what the kit would build. Exported so tests can try to forge steps.
+ */
+export function assertPlanStepAllowed(step: PlanStep, context: { approvalSpender?: Address } = {}): void {
+  const rule = Object.values(PLAN_ALLOWLIST).find((r) => r.contract === step.contract && r.functionName === step.functionName);
+  if (!rule) throw new LiquityAgentKitError("INTERNAL_ERROR", `Plan step ${step.contract}.${step.functionName} is not on the allowlist.`);
+  if (!allowedTargets(step.contract).has(getAddress(step.to))) throw new LiquityAgentKitError("INTERNAL_ERROR", `Plan step targets ${step.to}, which is not an allowlisted ${step.contract} address.`);
+  if (step.valueWei !== "0") throw new LiquityAgentKitError("INTERNAL_ERROR", "Plan steps must not carry ETH value.");
+  let decoded: { functionName: string; args?: readonly unknown[] | undefined };
+  try { decoded = decodeFunctionData({ abi: rule.abi, data: step.data }); } catch (e) { throw new LiquityAgentKitError("INTERNAL_ERROR", "Plan step call data does not match its function.", e); }
+  if (decoded.functionName !== step.functionName) throw new LiquityAgentKitError("INTERNAL_ERROR", "Plan step call data selects a different function than labelled.");
+  if (step.contract === "CollateralToken") {
+    // A collateral approval may only name the BorrowerOperations of the SAME branch as the token. The expected spender is
+    // derived from the manifest here, never from the caller.
+    const branch = BRANCH_IDS.find((b) => getAddress(getBranchDeployment(b).collateralToken) === getAddress(step.to));
+    const spender = decoded.args?.[0];
+    if (!branch || typeof spender !== "string" || getAddress(spender) !== getAddress(getBranchDeployment(branch).contracts.borrowerOperations)) {
+      throw new LiquityAgentKitError("INTERNAL_ERROR", "A collateral approval may only name that branch's BorrowerOperations as spender.");
+    }
+  }
+  if (step.contract === "LQTY") {
+    const spender = decoded.args?.[0];
+    if (!context.approvalSpender || typeof spender !== "string" || getAddress(spender) !== getAddress(context.approvalSpender)) {
+      throw new LiquityAgentKitError("INTERNAL_ERROR", "An LQTY approval may only name the owner's own Governance UserProxy as spender.");
+    }
+  }
+}
+
+const fmt = (v: bigint) => formatUnits(v, 18);
+const reasonOf = (e: unknown): string => {
+  const x = e as { reason?: unknown; shortMessage?: unknown; details?: unknown; message?: unknown } | null;
+  const raw = [x?.reason, x?.shortMessage, x?.details].filter((s): s is string => typeof s === "string" && s.length > 0).join(" - ") || (typeof x?.message === "string" ? x.message : "reverted");
+  return raw.replace(/https?:\/\/\S+/gi, "<url>").replace(/\s+/g, " ").trim().slice(0, 300);
+};
+const NOTICE = "Preview only: nothing is signed or sent. State can change before you sign, so check the contract, function and amounts in your wallet before approving.";
+
+function parseAmount(value: unknown, label: string): bigint {
+  const v = parseUint(value, label);
+  if (v === 0n) throw new LiquityAgentKitError("INVALID_INPUT", `${label} must be greater than zero.`);
+  if (v > MAX_UINT256) throw new LiquityAgentKitError("INVALID_INPUT", `${label} does not fit in uint256.`);
+  return v;
+}
+const parseFlag = (value: unknown, label: string): boolean => {
+  if (value === undefined) return false;
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  throw new LiquityAgentKitError("INVALID_INPUT", `${label} must be "true" or "false".`);
+};
+
+async function read<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  try { return await fn(); } catch (e) { throw new LiquityAgentKitError("RPC_READ_FAILED", `Could not read ${label}.`, e); }
+}
+
+interface StepSpec { kind: StepKind; label: string; to: Address; args: readonly unknown[]; display: string[]; blockedBy?: string }
+
+async function buildPlan(client: PublicClient, action: string, from: Address, blockNumber: bigint, specs: StepSpec[], summary: string[], preBlocker: string | null, context: { approvalSpender?: Address }, impact: PlanImpact | null = null): Promise<TransactionPlan> {
+  const steps: PlanStep[] = [];
+  for (const [i, spec] of specs.entries()) {
+    const rule = PLAN_ALLOWLIST[spec.kind];
+    const data = encodeFunctionData({ abi: rule.abi, functionName: rule.functionName, args: spec.args } as never) as Hex;
+    let simulation: { status: SimulationStatus; reason: string | null };
+    if (spec.blockedBy) simulation = { status: "blocked", reason: spec.blockedBy };
+    else {
+      try { await client.simulateContract({ address: spec.to, abi: rule.abi, functionName: rule.functionName, args: spec.args, account: from, blockNumber } as never); simulation = { status: "ok", reason: null }; }
+      catch (e) { simulation = { status: "reverted", reason: reasonOf(e) }; }
+    }
+    const step: PlanStep = { order: i + 1, label: spec.label, contract: rule.contract, to: getAddress(spec.to), functionName: rule.functionName, args: spec.display, valueWei: "0", data, simulation };
+    assertPlanStepAllowed(step, context);
+    steps.push(step);
+  }
+  const failing = steps.find((s) => s.simulation.status === "reverted");
+  const notReadyReason = preBlocker ?? (failing ? `Step ${failing.order} (${failing.label}) would fail: ${failing.simulation.reason}` : null);
+  return { action, chainId: 1, from, unsigned: true, summary, steps, ready: notReadyReason === null, notReadyReason, impact };
+}
+
+const doClaimLine = (claim: boolean) => claim
+  ? "Pending BOLD yield and any collateral gains are sent to your wallet."
+  : "Pending BOLD yield stays in your deposit and collateral gains are kept (stashed) in the pool until you claim them.";
+
+export interface PlanOptions { blockNumber?: bigint; claimRewards?: boolean | string }
+
+/** Unsigned plan: deposit BOLD into a branch's Stability Pool (`provideToSP`). Needs no separate approval. */
+export async function planStabilityPoolDeposit(client: PublicClient, branch: BranchId, owner: Address, amount: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const b = parseBranchId(branch), who = parseAddress(owner, "owner"), amt = parseAmount(amount, "amount"), claim = parseFlag(options.claimRewards, "claimRewards");
+  const pin = await pinBlock(client, options.blockNumber === undefined ? undefined : { blockNumber: options.blockNumber });
+  const sp = getAddress(getBranchDeployment(b).contracts.stabilityPool), bold = getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address);
+  const [balance, position] = await Promise.all([
+    read("BOLD balance", () => client.readContract({ address: bold, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber: pin.blockNumber })),
+    getStabilityPoolDeposit(client, b, who, { blockNumber: pin.blockNumber })]);
+  const pre = balance < amt ? `The wallet holds ${fmt(balance)} BOLD, less than the ${fmt(amt)} BOLD to deposit.` : null;
+  const plan = await buildPlan(client, `Deposit BOLD into the ${b} Stability Pool`, who, pin.blockNumber,
+    [{ kind: "sp.provideToSP", label: `Deposit ${fmt(amt)} BOLD`, to: sp, args: [amt, claim], display: [amt.toString(), String(claim)] }],
+    [`Deposit ${fmt(amt)} BOLD into the ${b} Stability Pool.`, doClaimLine(claim), `Current deposit: ${fmt(position.data.compoundedBoldDeposit)} BOLD. BOLD in wallet: ${fmt(balance)}.`,
+      "Deposited BOLD is used to absorb liquidations on this branch and is then converted to collateral."], pre, {});
+  return { data: plan, provenance: provenanceFor(pin, [sp, bold]), warnings: [NOTICE, ...position.warnings.filter((w) => !/has no deposit/.test(w))] };
+}
+
+/** Unsigned plan: withdraw BOLD from a branch's Stability Pool (`withdrawFromSP`). The contract caps the withdrawal at your compounded deposit. */
+export async function planStabilityPoolWithdraw(client: PublicClient, branch: BranchId, owner: Address, amount: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const b = parseBranchId(branch), who = parseAddress(owner, "owner"), amt = parseAmount(amount, "amount"), claim = parseFlag(options.claimRewards, "claimRewards");
+  const pin = await pinBlock(client, options.blockNumber === undefined ? undefined : { blockNumber: options.blockNumber });
+  const sp = getAddress(getBranchDeployment(b).contracts.stabilityPool);
+  const position = await getStabilityPoolDeposit(client, b, who, { blockNumber: pin.blockNumber });
+  const deposit = position.data.compoundedBoldDeposit;
+  const warnings = [NOTICE];
+  if (deposit === 0n) warnings.push("This address has no BOLD deposit in this pool, so a withdrawal will fail.");
+  else if (amt > deposit) warnings.push(`The contract caps a withdrawal at the compounded deposit, so only ${fmt(deposit)} BOLD would be withdrawn, not ${fmt(amt)}.`);
+  const plan = await buildPlan(client, `Withdraw BOLD from the ${b} Stability Pool`, who, pin.blockNumber,
+    [{ kind: "sp.withdrawFromSP", label: `Withdraw up to ${fmt(amt)} BOLD`, to: sp, args: [amt, claim], display: [amt.toString(), String(claim)] }],
+    [`Withdraw ${fmt(amt > deposit ? deposit : amt)} BOLD from the ${b} Stability Pool.`, doClaimLine(claim), `Current compounded deposit: ${fmt(deposit)} BOLD.`,
+      "A withdrawal must leave the pool above its minimum total (the contract rejects it otherwise)."], null, {});
+  return { data: plan, provenance: provenanceFor(pin, [sp]), warnings };
+}
+
+/** Unsigned plan: claim stashed collateral (`claimAllCollGains`). The contract only allows this when the address has no deposit left. */
+export async function planStabilityPoolClaim(client: PublicClient, branch: BranchId, owner: Address, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const b = parseBranchId(branch), who = parseAddress(owner, "owner");
+  const pin = await pinBlock(client, options.blockNumber === undefined ? undefined : { blockNumber: options.blockNumber });
+  const sp = getAddress(getBranchDeployment(b).contracts.stabilityPool);
+  const pos = (await getStabilityPoolDeposit(client, b, who, { blockNumber: pin.blockNumber })).data;
+  let pre: string | null = null;
+  if (pos.initialDeposit > 0n || pos.compoundedBoldDeposit > 0n) pre = `This address still has ${fmt(pos.compoundedBoldDeposit)} BOLD deposited. claimAllCollGains only works with no deposit; to collect gains while deposited, withdraw or top up with claimRewards set to "true".`;
+  else if (pos.stashedColl === 0n) pre = "There is no stashed collateral to claim for this address in this pool.";
+  const plan = await buildPlan(client, `Claim stashed collateral from the ${b} Stability Pool`, who, pin.blockNumber,
+    [{ kind: "sp.claimAllCollGains", label: "Claim all stashed collateral", to: sp, args: [], display: [] }],
+    [`Claim ${fmt(pos.stashedColl)} of stashed ${b} branch collateral to your wallet.`], pre, {});
+  return { data: plan, provenance: provenanceFor(pin, [sp]), warnings: [NOTICE] };
+}
+
+async function governanceContext(client: PublicClient, who: Address, blockNumber: bigint) {
+  const gov = getAddress(LIQUITY_V2_MAINNET.shared.governance.address);
+  const lqty = await read("Governance LQTY address", () => client.readContract({ address: gov, abi: governanceReadAbi, functionName: "lqty", blockNumber }));
+  if (getAddress(lqty) !== LQTY_TOKEN_MAINNET) throw new LiquityAgentKitError("ONCHAIN_MISMATCH", `Governance reports LQTY at ${lqty}, not the expected ${LQTY_TOKEN_MAINNET}. No plan was built.`);
+  const position = await getGovernancePosition(client, who, { blockNumber });
+  return { gov, position };
+}
+
+/**
+ * Unsigned plan: stake LQTY in V2 Governance. LQTY moves via the owner's own UserProxy, so this is "approve, then deposit":
+ * step 1 approves exactly the amount to the UserProxy (omitted if the allowance already covers it), step 2 calls depositLQTY.
+ * Step 2 cannot be simulated until step 1 is mined; it is then marked "blocked" and the plan should be re-run.
+ */
+export async function planLqtyStake(client: PublicClient, owner: Address, amount: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const who = parseAddress(owner, "owner"), amt = parseAmount(amount, "amount");
+  const pin = await pinBlock(client, options.blockNumber === undefined ? undefined : { blockNumber: options.blockNumber });
+  const { gov, position } = await governanceContext(client, who, pin.blockNumber);
+  const proxy = position.data.userProxy;
+  const [balance, allowance] = await Promise.all([
+    read("LQTY balance", () => client.readContract({ address: LQTY_TOKEN_MAINNET, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber: pin.blockNumber })),
+    read("LQTY allowance", () => client.readContract({ address: LQTY_TOKEN_MAINNET, abi: erc20AllowanceAbi, functionName: "allowance", args: [who, proxy], blockNumber: pin.blockNumber }))]);
+  const needsApproval = allowance < amt;
+  const specs: StepSpec[] = [];
+  if (needsApproval) specs.push({ kind: "lqty.approve", label: `Approve exactly ${fmt(amt)} LQTY to your Governance UserProxy`, to: LQTY_TOKEN_MAINNET, args: [proxy, amt], display: [proxy, amt.toString()] });
+  specs.push({ kind: "gov.depositLQTY", label: `Stake ${fmt(amt)} LQTY in Governance`, to: gov, args: [amt], display: [amt.toString()],
+    ...(needsApproval ? { blockedBy: "Not simulated: it needs step 1 (the approval) to be mined first. Re-run this plan after step 1 confirms to simulate the deposit." } : {}) });
+  const pre = balance < amt ? `The wallet holds ${fmt(balance)} LQTY, less than the ${fmt(amt)} LQTY to stake.` : null;
+  const plan = await buildPlan(client, "Stake LQTY in Liquity V2 Governance", who, pin.blockNumber, specs,
+    [`Stake ${fmt(amt)} LQTY in V2 Governance. Your LQTY moves to your personal UserProxy (${proxy}), which stakes it in the V1 LQTY staking contract.`,
+      needsApproval ? "Two transactions: first an approval for exactly this amount, then the deposit." : "Your existing LQTY allowance already covers this, so only the deposit is needed.",
+      `LQTY in wallet: ${fmt(balance)}. Already staked: ${fmt(position.data.stakedLQTY)}.`, "Voting power grows with how long LQTY stays staked."], pre, { approvalSpender: proxy });
+  return { data: plan, provenance: provenanceFor(pin, [gov, LQTY_TOKEN_MAINNET]), warnings: [NOTICE, ...position.warnings.filter((w) => !/no Governance UserProxy/.test(w))] };
+}
+
+/** Unsigned plan: unstake LQTY from V2 Governance (`withdrawLQTY`). Only unallocated LQTY can be withdrawn; allocations must be reset first (not covered by this kit yet). */
+export async function planLqtyUnstake(client: PublicClient, owner: Address, amount: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const who = parseAddress(owner, "owner"), amt = parseAmount(amount, "amount");
+  const pin = await pinBlock(client, options.blockNumber === undefined ? undefined : { blockNumber: options.blockNumber });
+  const { gov, position } = await governanceContext(client, who, pin.blockNumber);
+  const p = position.data;
+  let pre: string | null = null;
+  if (!p.userProxyDeployed) pre = "This address has never staked in V2 Governance (no UserProxy), so there is nothing to withdraw.";
+  else if (amt > p.unallocatedLQTY) pre = `Only ${fmt(p.unallocatedLQTY)} LQTY is unallocated and can be withdrawn; ${fmt(p.allocatedLQTY)} LQTY is allocated to initiatives and must be reset first (this kit does not plan that yet).`;
+  const plan = await buildPlan(client, "Unstake LQTY from Liquity V2 Governance", who, pin.blockNumber,
+    [{ kind: "gov.withdrawLQTY", label: `Unstake ${fmt(amt)} LQTY`, to: gov, args: [amt], display: [amt.toString()] }],
+    [`Unstake ${fmt(amt)} LQTY from V2 Governance back to your wallet.`, "This call also sends any pending V1 staking rewards (LUSD and ETH) to your wallet.",
+      `Unallocated: ${fmt(p.unallocatedLQTY)} LQTY. Allocated to initiatives: ${fmt(p.allocatedLQTY)} LQTY. Staked total: ${fmt(p.stakedLQTY)} LQTY.`], pre, {});
+  return { data: plan, provenance: provenanceFor(pin, [gov]), warnings: [NOTICE, ...position.warnings.filter((w) => !/no Governance UserProxy/.test(w))] };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Trove maintenance plans (BorrowerOperations). Permissions, from the contract: addColl/repayBold are open to the owner, its
+// add-manager, or anyone when no add-manager is set; withdrawColl, withdrawBold, closeTrove need the owner (or a remove-manager,
+// not planned here); adjustTroveInterestRate needs the owner (or its rate delegate, not planned here). Zombie Troves (fully or
+// partly redeemed) accept only closeTrove through this kit; the other actions need adjustZombieTrove, which is not planned yet.
+// ---------------------------------------------------------------------------------------------------------------------
+const MIN_DEBT = 2_000n * 10n ** 18n;
+const MIN_ANNUAL_RATE = 5n * 10n ** 15n; // 0.5%
+const MAX_ANNUAL_RATE = 25n * 10n ** 17n; // 250%
+const HINT_TRIALS = 150n;
+const APPROVAL_FIRST = "Not simulated: it needs the approval in step 1 to be mined first. Re-run this plan after step 1 confirms to simulate it.";
+const pct = (r: bigint | null) => (r === null ? "n/a (no debt)" : `${Number(formatUnits(r, 16)).toFixed(2)}%`);
+const usd = (p: bigint | null) => (p === null ? "n/a" : `$${Number(formatUnits(p, 18)).toFixed(2)}`);
+
+type TroveHealthData = Awaited<ReturnType<typeof getTroveHealth>>["data"];
+export interface TroveParams { feeCap?: bigint | string }
+
+function impactOf(h: TroveHealthData, newColl: bigint, newDebt: bigint): PlanImpact {
+  return { collateralBefore: h.trove.collateral, collateralAfter: newColl, debtBefore: h.trove.debt, debtAfter: newDebt,
+    collateralRatioBefore: h.collateralRatio, collateralRatioAfter: collateralRatio(newColl, h.price.price, newDebt),
+    liquidationPriceBefore: h.liquidationPrice, liquidationPriceAfter: liquidationPrice(newDebt, h.mcr, newColl), minimumCollateralRatio: h.mcr, price: h.price.price };
+}
+const ratioLine = (i: PlanImpact) => `Collateral ratio ${pct(i.collateralRatioBefore)} -> ${pct(i.collateralRatioAfter)} (liquidated below ${pct(i.minimumCollateralRatio)}); liquidation price ${usd(i.liquidationPriceBefore)} -> ${usd(i.liquidationPriceAfter)}.`;
+const belowMin = (i: PlanImpact) => (i.collateralRatioAfter !== null && i.collateralRatioAfter < i.minimumCollateralRatio ? `This would leave the Trove at ${pct(i.collateralRatioAfter)}, below the ${pct(i.minimumCollateralRatio)} minimum, so the contract rejects it.` : null);
+
+async function loadTrove(client: PublicClient, b: BranchId, troveId: bigint, blockNumber: bigint): Promise<TroveHealthData | null> {
+  try { return (await getTroveHealth(client, b, troveId, { blockNumber })).data; }
+  catch (e) { if (e instanceof LiquityAgentKitError && e.code === "TROVE_NOT_FOUND") return null; throw e; }
+}
+function troveBlocker(h: TroveHealthData | null, who: Address, b: BranchId, troveId: bigint, o: { requireOwner: boolean; allowZombie?: boolean }): string | null {
+  if (!h) return `Trove ${troveId} is not an open Trove on the ${b} branch at this block.`;
+  if (o.requireOwner && getAddress(h.trove.owner) !== who) return `This wallet does not own the Trove (owner: ${h.trove.owner}). Plans for managers and delegates are not supported yet.`;
+  if (h.trove.status === "zombie" && !o.allowZombie) return "This Trove is a zombie (it was fully or partly redeemed). Through this kit only closing it is possible; other actions need adjustZombieTrove, which is not planned yet.";
+  if (h.trove.status !== "active" && h.trove.status !== "zombie") return `The Trove's status is "${h.trove.status}", so it cannot be changed.`;
+  return null;
+}
+async function collateralApproval(client: PublicClient, b: BranchId, who: Address, amount: bigint, blockNumber: bigint) {
+  const d = getBranchDeployment(b), token = getAddress(d.collateralToken), bo = getAddress(d.contracts.borrowerOperations);
+  const [balance, allowance] = await Promise.all([
+    read(`${d.collateralSymbol} balance`, () => client.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber })),
+    read(`${d.collateralSymbol} allowance`, () => client.readContract({ address: token, abi: erc20AllowanceAbi, functionName: "allowance", args: [who, bo], blockNumber }))]);
+  const needs = allowance < amount;
+  const specs: StepSpec[] = needs ? [{ kind: "collateral.approve", label: `Approve exactly ${fmt(amount)} ${d.collateralSymbol} to the ${b} BorrowerOperations`, to: token, args: [bo, amount], display: [bo, amount.toString()] }] : [];
+  return { token, bo, balance, needs, specs, symbol: d.collateralSymbol };
+}
+const feeCapFor = (predicted: bigint, override: unknown): bigint => (override === undefined ? predicted + predicted / 10n : parseUint(override, "maxUpfrontFee"));
+const troveStart = async (client: PublicClient, branch: BranchId, owner: Address, troveId: bigint | string, options: PlanOptions) => {
+  const b = parseBranchId(branch), who = parseAddress(owner, "owner"), id = parseUint(troveId, "troveId");
+  const pin = await pinBlock(client, options.blockNumber === undefined ? undefined : { blockNumber: options.blockNumber });
+  const h = await loadTrove(client, b, id, pin.blockNumber);
+  return { b, who, id, pin, h, d: getBranchDeployment(b), bo: getAddress(getBranchDeployment(b).contracts.borrowerOperations) };
+};
+const COLLATERAL_NOTE = (symbol: string) => symbol === "WETH" ? " The WETH branch uses WETH (the ERC-20 token), not raw ETH: wrap ETH first." : "";
+
+/** Unsigned plan: add collateral to a Trove (`addColl`). Approves exactly the amount first when the allowance is short. */
+export async function planTroveAddCollateral(client: PublicClient, branch: BranchId, owner: Address, troveId: bigint | string, amount: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const amt = parseAmount(amount, "amount");
+  const { b, who, id, pin, h, bo } = await troveStart(client, branch, owner, troveId, options);
+  const c = await collateralApproval(client, b, who, amt, pin.blockNumber);
+  const impact = h ? impactOf(h, h.trove.collateral + amt, h.trove.debt) : null;
+  const pre = troveBlocker(h, who, b, id, { requireOwner: false }) ?? (c.balance < amt ? `The wallet holds ${fmt(c.balance)} ${c.symbol}, less than the ${fmt(amt)} to add.` : null);
+  const specs: StepSpec[] = [...c.specs, { kind: "bo.addColl", label: `Add ${fmt(amt)} ${c.symbol} to Trove ${id}`, to: bo, args: [id, amt], display: [id.toString(), amt.toString()], ...(c.needs ? { blockedBy: APPROVAL_FIRST } : {}) }];
+  const summary = [`Add ${fmt(amt)} ${c.symbol} of collateral to Trove ${id} on the ${b} branch.${COLLATERAL_NOTE(c.symbol)}`, c.needs ? "Two transactions: an approval for exactly this amount, then the deposit." : "Your existing allowance already covers this, so only the deposit is needed.", ...(impact ? [ratioLine(impact)] : [])];
+  if (h && getAddress(h.trove.owner) !== who) summary.push(`Note: this wallet is not the Trove's owner (${h.trove.owner}); the contract accepts this only if the owner allows it (default: anyone may add collateral).`);
+  const plan = await buildPlan(client, `Add collateral to ${b} Trove ${id}`, who, pin.blockNumber, specs, summary, pre, {}, impact);
+  return { data: plan, provenance: provenanceFor(pin, [bo, c.token]), warnings: [NOTICE] };
+}
+
+/** Unsigned plan: withdraw collateral from a Trove (`withdrawColl`). Owner only; the new collateral ratio must stay at or above the branch minimum. */
+export async function planTroveWithdrawCollateral(client: PublicClient, branch: BranchId, owner: Address, troveId: bigint | string, amount: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const amt = parseAmount(amount, "amount");
+  const { b, who, id, pin, h, d, bo } = await troveStart(client, branch, owner, troveId, options);
+  let impact: PlanImpact | null = null, pre = troveBlocker(h, who, b, id, { requireOwner: true });
+  if (h && !pre) {
+    if (amt > h.trove.collateral) pre = `The Trove holds only ${fmt(h.trove.collateral)} ${d.collateralSymbol}; ${fmt(amt)} cannot be withdrawn.`;
+    else { impact = impactOf(h, h.trove.collateral - amt, h.trove.debt); pre = belowMin(impact); }
+  }
+  const plan = await buildPlan(client, `Withdraw collateral from ${b} Trove ${id}`, who, pin.blockNumber,
+    [{ kind: "bo.withdrawColl", label: `Withdraw ${fmt(amt)} ${d.collateralSymbol} from Trove ${id}`, to: bo, args: [id, amt], display: [id.toString(), amt.toString()] }],
+    [`Withdraw ${fmt(amt)} ${d.collateralSymbol} from Trove ${id} on the ${b} branch to your wallet.`, ...(impact ? [ratioLine(impact)] : []), "Withdrawing collateral raises liquidation risk; the price at which the Trove is liquidated moves closer to today's price."], pre, {}, impact);
+  return { data: plan, provenance: provenanceFor(pin, [bo]), warnings: [NOTICE] };
+}
+
+/** Unsigned plan: borrow more BOLD against a Trove (`withdrawBold`). Reads the upfront fee from HintHelpers and caps it at 110% of the prediction unless `maxUpfrontFee` is given. */
+export async function planTroveBorrow(client: PublicClient, branch: BranchId, owner: Address, troveId: bigint | string, amount: bigint | string, options: PlanOptions & { maxUpfrontFee?: bigint | string } = {}): Promise<ReadResult<TransactionPlan>> {
+  const amt = parseAmount(amount, "amount");
+  const { b, who, id, pin, h, bo } = await troveStart(client, branch, owner, troveId, options);
+  const hints = getAddress(LIQUITY_V2_MAINNET.shared.hintHelpers.address);
+  const { collateralIndex } = await resolveCollateralIndex(client, pin, b);
+  const fee = h ? await read("the upfront fee prediction", () => client.readContract({ address: hints, abi: hintHelpersReadAbi, functionName: "predictAdjustTroveUpfrontFee", args: [collateralIndex, id, amt], blockNumber: pin.blockNumber })) : 0n;
+  const cap = feeCapFor(fee, options.maxUpfrontFee);
+  let impact: PlanImpact | null = null, pre = troveBlocker(h, who, b, id, { requireOwner: true });
+  if (h && !pre) { impact = impactOf(h, h.trove.collateral, h.trove.debt + amt + fee); pre = belowMin(impact); }
+  const plan = await buildPlan(client, `Borrow more BOLD on ${b} Trove ${id}`, who, pin.blockNumber,
+    [{ kind: "bo.withdrawBold", label: `Borrow ${fmt(amt)} BOLD on Trove ${id}`, to: bo, args: [id, amt, cap], display: [id.toString(), amt.toString(), cap.toString()] }],
+    [`Borrow ${fmt(amt)} BOLD more against Trove ${id} on the ${b} branch. You receive ${fmt(amt)} BOLD.`, `Upfront fee about ${fmt(fee)} BOLD (added to the debt); the call fails if the fee would exceed ${fmt(cap)} BOLD.`, ...(impact ? [`Debt ${fmt(impact.debtBefore)} -> ${fmt(impact.debtAfter)} BOLD.`, ratioLine(impact)] : []), "More debt raises liquidation risk and the interest you pay."], pre, {}, impact);
+  return { data: plan, provenance: provenanceFor(pin, [bo, hints]), warnings: [NOTICE] };
+}
+
+/** Unsigned plan: repay BOLD debt on a Trove (`repayBold`). The contract caps a repayment so that 2,000 BOLD (the minimum debt) remains; use close to clear it. */
+export async function planTroveRepay(client: PublicClient, branch: BranchId, owner: Address, troveId: bigint | string, amount: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const amt = parseAmount(amount, "amount");
+  const { b, who, id, pin, h, bo } = await troveStart(client, branch, owner, troveId, options);
+  const bold = getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address);
+  const balance = await read("BOLD balance", () => client.readContract({ address: bold, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber: pin.blockNumber }));
+  const warnings = [NOTICE];
+  let impact: PlanImpact | null = null, pre = troveBlocker(h, who, b, id, { requireOwner: false }), effective = amt;
+  if (h && !pre) {
+    const maxRepay = h.trove.debt > MIN_DEBT ? h.trove.debt - MIN_DEBT : 0n;
+    if (maxRepay === 0n) pre = `The Trove's debt (${fmt(h.trove.debt)} BOLD) is at the ${fmt(MIN_DEBT)} BOLD minimum, so nothing can be repaid. Close the Trove to clear it.`;
+    else {
+      if (amt > maxRepay) { effective = maxRepay; warnings.push(`The contract caps a repayment so that ${fmt(MIN_DEBT)} BOLD of debt remains, so only ${fmt(maxRepay)} BOLD would be repaid, not ${fmt(amt)}.`); }
+      impact = impactOf(h, h.trove.collateral, h.trove.debt - effective);
+      if (balance < effective) pre = `The wallet holds ${fmt(balance)} BOLD, less than the ${fmt(effective)} BOLD to repay.`;
+    }
+  }
+  const plan = await buildPlan(client, `Repay BOLD on ${b} Trove ${id}`, who, pin.blockNumber,
+    [{ kind: "bo.repayBold", label: `Repay ${fmt(effective)} BOLD on Trove ${id}`, to: bo, args: [id, amt], display: [id.toString(), amt.toString()] }],
+    [`Repay ${fmt(effective)} BOLD of debt on Trove ${id} on the ${b} branch. No separate approval is needed.`, ...(impact ? [`Debt ${fmt(impact.debtBefore)} -> ${fmt(impact.debtAfter)} BOLD.`, ratioLine(impact)] : []), `BOLD in wallet: ${fmt(balance)}.`], pre, {}, impact);
+  return { data: plan, provenance: provenanceFor(pin, [bo, bold]), warnings };
+}
+
+/** Unsigned plan: change a Trove's annual interest rate (`adjustTroveInterestRate`), with sorted-list hints and a predicted upfront fee. */
+export async function planTroveChangeRate(client: PublicClient, branch: BranchId, owner: Address, troveId: bigint | string, newRate: bigint | string, options: PlanOptions & { maxUpfrontFee?: bigint | string } = {}): Promise<ReadResult<TransactionPlan>> {
+  const rate = parseUint(newRate, "newRate");
+  if (rate < MIN_ANNUAL_RATE || rate > MAX_ANNUAL_RATE) throw new LiquityAgentKitError("INVALID_INPUT", `newRate must be between ${pct(MIN_ANNUAL_RATE)} and ${pct(MAX_ANNUAL_RATE)} (1e18 = 100%).`);
+  const { b, who, id, pin, h, bo } = await troveStart(client, branch, owner, troveId, options);
+  const hints = getAddress(LIQUITY_V2_MAINNET.shared.hintHelpers.address), sorted = getAddress(getBranchDeployment(b).contracts.sortedTroves);
+  let pre = troveBlocker(h, who, b, id, { requireOwner: true });
+  if (h && !pre && h.trove.interestBatchManager !== "0x0000000000000000000000000000000000000000") pre = "This Trove is in an interest batch; its rate is set by the batch manager.";
+  if (h && !pre && h.trove.annualInterestRate === rate) pre = "The Trove already has this interest rate.";
+  const { collateralIndex } = await resolveCollateralIndex(client, pin, b);
+  let upper = 0n, lower = 0n, fee = 0n;
+  if (h && !pre) {
+    const [approx] = await read("a sorted-list hint", () => client.readContract({ address: hints, abi: hintHelpersReadAbi, functionName: "getApproxHint", args: [collateralIndex, rate, HINT_TRIALS, pin.blockNumber], blockNumber: pin.blockNumber }));
+    [upper, lower] = await read("the insert position", () => client.readContract({ address: sorted, abi: sortedTrovesReadAbi, functionName: "findInsertPosition", args: [rate, approx, approx], blockNumber: pin.blockNumber })) as [bigint, bigint];
+    fee = await read("the upfront fee prediction", () => client.readContract({ address: hints, abi: hintHelpersReadAbi, functionName: "predictAdjustInterestRateUpfrontFee", args: [collateralIndex, id, rate], blockNumber: pin.blockNumber }));
+  }
+  const cap = feeCapFor(fee, options.maxUpfrontFee);
+  const plan = await buildPlan(client, `Change the interest rate of ${b} Trove ${id}`, who, pin.blockNumber,
+    [{ kind: "bo.adjustTroveInterestRate", label: `Set Trove ${id} to ${pct(rate)} a year`, to: bo, args: [id, rate, upper, lower, cap], display: [id.toString(), rate.toString(), upper.toString(), lower.toString(), cap.toString()] }],
+    [`Change Trove ${id}'s annual interest rate from ${h ? pct(h.trove.annualInterestRate) : "n/a"} to ${pct(rate)}.`, `Upfront fee about ${fmt(fee)} BOLD. A fee applies when the rate was last changed within the past 7 days; otherwise it is zero. The call fails if the fee would exceed ${fmt(cap)} BOLD.`,
+      "A lower rate costs less interest but puts the Trove earlier in the redemption queue, where it is redeemed first."], pre, {}, h ? impactOf(h, h.trove.collateral, h.trove.debt) : null);
+  return { data: plan, provenance: provenanceFor(pin, [bo, hints, sorted]), warnings: [NOTICE, "Sorted-list hints only save gas; they are computed at the pinned block and may be slightly stale when you sign."] };
+}
+
+/** Unsigned plan: close a Trove (`closeTrove`): repays the entire debt, returns all collateral and the gas compensation. Also works on zombie Troves. */
+export async function planTroveClose(client: PublicClient, branch: BranchId, owner: Address, troveId: bigint | string, options: PlanOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const { b, who, id, pin, h, d, bo } = await troveStart(client, branch, owner, troveId, options);
+  const bold = getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address);
+  const balance = await read("BOLD balance", () => client.readContract({ address: bold, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber: pin.blockNumber }));
+  let pre = troveBlocker(h, who, b, id, { requireOwner: true, allowZombie: true });
+  if (h && !pre && balance < h.trove.debt) pre = `Closing repays the entire debt: ${fmt(h.trove.debt)} BOLD (interest keeps accruing, so hold a small buffer). The wallet holds ${fmt(balance)} BOLD.`;
+  const impact = h ? impactOf(h, 0n, 0n) : null;
+  const plan = await buildPlan(client, `Close ${b} Trove ${id}`, who, pin.blockNumber,
+    [{ kind: "bo.closeTrove", label: `Close Trove ${id}`, to: bo, args: [id], display: [id.toString()] }],
+    h ? [`Close Trove ${id} on the ${b} branch: repay ${fmt(h.trove.debt)} BOLD and receive ${fmt(h.trove.collateral)} ${d.collateralSymbol} plus the 0.0375 WETH gas compensation.`, h.trove.status === "zombie" ? "This is a zombie Trove (fully or partly redeemed); closing it returns whatever collateral remains." : "Closing is final: the Trove NFT is burned.", `BOLD in wallet: ${fmt(balance)}.`]
+      : [`Close Trove ${id} on the ${b} branch.`], pre, {}, impact);
+  return { data: plan, provenance: provenanceFor(pin, [bo, bold]), warnings: [NOTICE, "Closing is rejected if it would push the branch's total collateral ratio below the critical ratio."] };
+}

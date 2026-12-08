@@ -1,4 +1,18 @@
-# Implementation and verification status (v0.4.0)
+# Implementation and verification status (v0.6.0, unreleased)
+
+## v0.6.0: Trove maintenance plans and watch
+
+Six Trove plan tools plus `liquity_watch_trove`. Verified by 22 plan tests, 9 tool/watch tests against the mock chain, and ABI drift checks (41 upstream functions). **Not yet verified live**: smoke checks for these are pending. No plan has been signed or sent.
+
+## v0.5.0: unsigned transaction plans
+
+Added `liquity_plan_stability_pool_deposit|withdraw|claim` and `liquity_plan_lqty_stake|unstake` (`src/evm/plans.ts`, `src/abis/write.ts`). Verification so far:
+- Stability Pool write signatures are checked against the upstream Solidity at the pinned commit (`test/abi-drift.test.ts`, now 31 functions); the Governance `depositLQTY(uint256)` and `withdrawLQTY(uint256)` signatures were read from liquity/V2-gov `Governance.sol` and are pinned in `test/plans.test.ts`.
+- 27 plan tests plus tool-level tests, including attempts to forge a wrong target, function, ETH value or approval spender.
+- **Not yet verified live:** `npm run smoke` now simulates plans against mainnet from an unfunded address (expects the deposit to be rejected and the stake plan to be approve-then-deposit); run it, then try the plan tools through an MCP client. No plan has been signed or sent by anyone.
+- The LQTY token address is a pinned constant, cross-checked against `Governance.lqty()` on every plan; `npm run smoke` confirms it.
+
+## v0.4.0 notes
 
 ## v0.4.0 verification status
 
@@ -9,7 +23,9 @@ Verified live on Ethereum mainnet with `npm run smoke` and `npm run doctor` (Alc
 - the log-free wallet Trove lookup (`examples/wallet-troves.ts`, WETH, one wallet with one open Trove): `complete: true`, `discovery: "sorted-list"`, 74 listed Troves scanned, NFT balance matched;
 - the RPC probe: 10-block `eth_getLogs` works, 100-block fails (Free tier), old-state reads work 1,000,000 blocks back.
 
-Mock-tested only: `liquity_get_trove_history`, `liquity_get_initiative_states` and `liquity_get_governance_position` with a staked wallet, wallet lookups for wallets with zombie Troves or several Troves, history older than about 140 days, and the 21 tools called through an MCP client (only the original 16 were exercised through Claude Desktop).
+Also verified live through Claude Desktop on 2026-12-03: `liquity_get_trove_history` (WETH Trove, 6 samples over 60 days, one sample showing status `zombie` with 0 debt) and the wallet lookup on that same Trove, which correctly returned `complete: false` with a zombie warning (NFT balance 1, 0 listed Troves).
+
+Mock-tested only: `liquity_get_initiative_states` and `liquity_get_governance_position` with a staked wallet, wallet lookups for wallets with zombie Troves or several Troves, history older than about 140 days, and the 21 tools called through an MCP client (only the original 16 were exercised through Claude Desktop).
 
 Dependencies: `npm audit` reports 0 vulnerabilities as of 2026-12-03 (see README Known issues).
 
@@ -22,7 +38,7 @@ Dependencies: `npm audit` reports 0 vulnerabilities as of 2026-12-03 (see README
 - Readers: BOLD token, Trove by ID, Trove health, branch parameters, oracle price (eth_call simulation of `fetchPrice` + `lastGoodPrice` + `priceSource`), Stability Pool state and per-address deposit, wallet-owned Troves and wallet Trove detail hydration; bounded sorted-Trove pages via `MultiTroveGetter`.
 - Every reader accepts `{ blockNumber }`; composite reads use one block. Provenance carries chain, block number/hash, block timestamp, local observation time and the contracts queried.
 - Fixed-point math (collateral ratio rounds down; liquidation price rounds up; simple interest rounds down).
-- 21 agent tools (3 governance/staking reads, mock-tested; live check is in `npm run smoke`) with closed JSON Schemas, one executor (`executeTool`) with schema validation, bigint-safe JSON output and stable error codes. `schemas/capability-catalog.json` is generated from the tool definitions and a test fails if it drifts.
+- 26 agent tools (21 reads, calculations and discovery, plus 5 unsigned plan tools; see the status sections above) with closed JSON Schemas, one executor (`executeTool`) with schema validation, bigint-safe JSON output and stable error codes. `schemas/capability-catalog.json` is generated from the tool definitions and a test fails if it drifts.
 
 ## Verification in this workspace (2026-11-24)
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+
+- Added six **Trove maintenance plan** tools (unsigned): `liquity_plan_trove_add_collateral`, `_withdraw_collateral`, `_borrow`, `_repay`, `_change_rate`, `_close`. Each simulates from the owner's address at one pinned block and reports the collateral ratio and liquidation price before and after.
+- Added `liquity_watch_trove`: read-only advisory (healthy / caution / danger / liquidatable / zombie) with suggested collateral or repayment to reach a target ratio.
+- Allowlist widened from six to thirteen calls (BorrowerOperations x6, collateral `approve` to the same branch's BorrowerOperations only). Owner-only actions are blocked for other wallets; the kit never takes a target address from the caller.
+- Hint helpers and BorrowerOperations write ABIs checked against upstream Solidity (41 functions). Tool count 26 -> 33.
+
+## 0.5.0
+
+- Added five **unsigned transaction plan** tools: `liquity_plan_stability_pool_deposit`, `_withdraw`, `_claim`, `liquity_plan_lqty_stake`, `_unstake`. Each returns the target contract, encoded call data and an `eth_call` simulation from the owner's address at one pinned block. The kit still never signs, sends or holds keys.
+- Safety: closed six-call allowlist, targets from the verified manifest, approvals for the exact amount to the owner's own Governance UserProxy only, no ETH value, positive `uint256` amounts, LQTY address cross-checked on-chain.
+- Upstream signature check extended to the Stability Pool write functions.
+- New `plan` side-effect class; the MCP server exposes it alongside `read` and `compute`.
+- New smoke checks that simulate plans against mainnet. Tool count 21 -> 26.
+
 ## 0.4.0
 
 - Added V2 governance and staking reads: `liquity_get_governance_state`, `liquity_get_initiative_states`, `liquity_get_governance_position` (no event logs).

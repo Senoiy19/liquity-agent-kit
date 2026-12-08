@@ -13,4 +13,4 @@ const rpcUrl = process.env.ETH_RPC_URL;
 const client = rpcUrl ? createLiquityClient({ rpcUrl }) : undefined;
 const server = createLiquityMcpServer(client ? { client } : {});
 await server.connect(new StdioServerTransport());
-console.error(`liquity-agent-kit MCP server ready: ${exposedTools(client).length} read-only tools${client ? "" : " (no ETH_RPC_URL: RPC-free tools only)"}.`);
+console.error(`liquity-agent-kit MCP server ready: ${exposedTools(client).length} tools (reads, calculations and unsigned plans)${client ? "" : " (no ETH_RPC_URL: RPC-free tools only)"}.`);

@@ -33,3 +33,18 @@ export function liquidationPrice(debt: bigint, mcrWad: bigint, collateral: bigin
   const numerator = debt * mcrWad;
   return (numerator + collateral - 1n) / collateral;
 }
+
+/** Collateral (base units) needed so that collateral * price / debt >= targetWad. Rounds up. Returns null when debt or price is zero. */
+export function collateralForTargetRatio(debt: bigint, price: bigint, targetWad: bigint): bigint | null {
+  nonNegative("Inputs", debt, price, targetWad);
+  if (debt === 0n || price === 0n) return null;
+  const numerator = targetWad * debt;
+  return (numerator + price - 1n) / price;
+}
+
+/** Debt (base units) a position with `collateral` can carry at a ratio of at least `targetWad`. Rounds down. Returns null when the target is zero. */
+export function debtForTargetRatio(collateral: bigint, price: bigint, targetWad: bigint): bigint | null {
+  nonNegative("Inputs", collateral, price, targetWad);
+  if (targetWad === 0n) return null;
+  return (collateral * price) / targetWad;
+}

@@ -1,6 +1,6 @@
 export type LiquityAgentKitErrorCode =
   | "INVALID_RPC_URL" | "UNSUPPORTED_CHAIN" | "UNKNOWN_BRANCH" | "RPC_READ_FAILED"
-  | "TROVE_NOT_FOUND" | "INVALID_INPUT" | "UNSUPPORTED_CAPABILITY" | "UNKNOWN_TOOL" | "INTERNAL_ERROR";
+  | "TROVE_NOT_FOUND" | "INVALID_INPUT" | "UNSUPPORTED_CAPABILITY" | "UNKNOWN_TOOL" | "INTERNAL_ERROR" | "ONCHAIN_MISMATCH";
 
 export class LiquityAgentKitError extends Error {
   readonly code: LiquityAgentKitErrorCode;

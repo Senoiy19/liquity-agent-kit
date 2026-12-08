@@ -4,7 +4,7 @@
  * Confirms every address in the registry has contract code and that each branch's readers return sane values.
  */
 import { getAddress } from "viem";
-import { BRANCH_IDS, createLiquityClient, getBoldTokenInfo, getBranchParameters, getBranchHistory, getBranchPrice, getGovernancePosition, getGovernanceState, getSortedTrovesPage, getStabilityPoolState, getTroveRedemptionPosition, LIQUITY_V2_MAINNET } from "../src/index.js";
+import { BRANCH_IDS, createLiquityClient, getBoldTokenInfo, getBranchParameters, getBranchHistory, getBranchPrice, getGovernancePosition, LQTY_TOKEN_MAINNET, planLqtyStake, planStabilityPoolDeposit, planTroveAddCollateral, planTroveBorrow, planTroveChangeRate, getTroveWatch, getGovernanceState, getSortedTrovesPage, getStabilityPoolState, getTroveRedemptionPosition, LIQUITY_V2_MAINNET } from "../src/index.js";
 
 const rpcUrl = process.env.ETH_RPC_URL;
 if (!rpcUrl) { console.error("Set ETH_RPC_URL."); process.exit(2); }
@@ -65,6 +65,36 @@ for (const branch of BRANCH_IDS) {
   else {
     check(h.data.complete, "WETH branch history: 3 samples over 14 days all read", `ratios=${h.data.points.map((p) => p.totalCollateralRatio).join(",")}`);
     check(h.data.points.every((p, i, a) => i === 0 || a[i - 1]!.blockNumber < p.blockNumber), "history samples are in ascending block order");
+  }
+}
+// Unsigned transaction plans: real simulation against mainnet from an unfunded address. Nothing is signed or sent.
+{
+  const at = { blockNumber: bold.provenance.blockNumber };
+  const nobody = getAddress("0x000000000000000000000000000000000000dEaD");
+  check((await client.getCode({ address: LQTY_TOKEN_MAINNET, blockNumber: at.blockNumber })) !== undefined, "LQTY token address has code on-chain", LQTY_TOKEN_MAINNET);
+  const dep = await planStabilityPoolDeposit(client, "WETH", nobody, "1000000000000000000", at);
+  check(!dep.data.ready && dep.data.steps[0]!.simulation.status === "reverted", "deposit plan from an unfunded wallet is rejected by simulation", dep.data.steps[0]!.simulation.reason ?? "");
+  const stake = await planLqtyStake(client, nobody, "1000000000000000000", at); // throws ONCHAIN_MISMATCH if Governance's LQTY differs
+  check(stake.data.steps.map((s) => s.functionName).join(",") === "approve,depositLQTY" && stake.data.steps[1]!.simulation.status === "blocked", "stake plan is approve then deposit, deposit blocked until approval", stake.data.steps[0]!.simulation.status);
+  check(!stake.data.ready, "stake plan from a wallet with no LQTY is not ready", stake.data.notReadyReason ?? "");
+}
+// Trove plans and watch against a real Trove (taken from the live sorted list), simulated from an unfunded address. Nothing is signed or sent.
+{
+  const at = { blockNumber: bold.provenance.blockNumber };
+  const nobody = getAddress("0x000000000000000000000000000000000000dEaD");
+  const page = await getSortedTrovesPage(client, "WETH", 0n, 1n, at);
+  const first = page.data.troves[0];
+  if (!first) check(false, "found a live WETH Trove for plan checks", "sorted list empty");
+  else {
+    const id = first.id;
+    const watch = await getTroveWatch(client, "WETH", id, at);
+    check(["healthy", "caution", "danger", "liquidatable", "zombie"].includes(watch.data.status) && watch.data.alerts.length > 0, "Trove watch returns a status and alert for a live Trove", watch.data.status);
+    const add = await planTroveAddCollateral(client, "WETH", nobody, id, "1000000000000000", at);
+    check(!add.data.ready && add.data.impact !== null, "add-collateral plan from an unfunded wallet is not ready and shows impact", add.data.notReadyReason ?? "");
+    const borrow = await planTroveBorrow(client, "WETH", nobody, id, "1000000000000000000", at);
+    check(!borrow.data.ready, "borrow plan by a non-owner is blocked", borrow.data.notReadyReason ?? "");
+    const rate = await planTroveChangeRate(client, "WETH", nobody, id, "50000000000000000", at);
+    check(!rate.data.ready, "rate-change plan by a non-owner is blocked", rate.data.notReadyReason ?? "");
   }
 }
 console.log(failures === 0 ? "\nAll live checks passed." : `\n${failures} live check(s) failed.`);

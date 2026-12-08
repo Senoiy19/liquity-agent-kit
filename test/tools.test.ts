@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { agentTools, agentToolCatalog, buildCapabilityCatalog, executeTool } from "../src/index.js";
-import { addGovernance, addTrove, E18, erc721TransferEvent, INIT_A, INIT_UNKNOWN, makeWorld, OWNER, setGovUser, TROVE_ID, sortedRow } from "./helpers/world.js";
+import { addGovernance, addTrove, E18, erc721TransferEvent, INIT_A, INIT_UNKNOWN, makeWorld, OTHER, OWNER, setGovUser, TROVE_ID, sortedRow } from "./helpers/world.js";
+import { addPlanWorld } from "./helpers/plans-world.js";
 import { LIQUITY_V2_MAINNET } from "../src/evm/deployments.js";
 
 describe("tool definitions", () => {
@@ -10,11 +11,11 @@ describe("tool definitions", () => {
     expect(new Set(names).size).toBe(names.length);
     for (const t of agentTools) {
       expect(t.name).toMatch(/^liquity_[a-z_]+$/);
-      expect(["read", "compute"]).toContain(t.sideEffects);
+      expect(["read", "compute", "plan"]).toContain(t.sideEffects);
       expect(t.inputSchema.additionalProperties).toBe(false);
       for (const r of t.inputSchema.required ?? []) expect(t.inputSchema.properties).toHaveProperty(r);
       expect(t.description.length).toBeGreaterThan(40);
-      expect(t.requiresClient).toBe(t.sideEffects === "read");
+      expect(t.requiresClient).toBe(t.sideEffects === "read" || t.sideEffects === "plan");
     }
     expect(agentToolCatalog).toHaveLength(agentTools.length);
   });
@@ -39,6 +40,30 @@ describe("governance tools", () => {
     setGovUser(w, g, OWNER, { unallocated: 5n * E18, staked: 5n * E18 });
     const pos = await executeTool("liquity_get_governance_position", { owner: OWNER }, { client: w.chain.client() });
     expect(JSON.parse(JSON.stringify(pos)).result.data.stakedLQTY).toBe((5n * E18).toString());
+  });
+});
+
+describe("plan tools", () => {
+  it("return unsigned plans through executeTool with bigint-safe JSON, and validate inputs", async () => {
+    const w = makeWorld(); const p = addPlanWorld(w);
+    p.boldBalance.set(OWNER.toLowerCase(), 500n * E18);
+    const ok = await executeTool("liquity_plan_stability_pool_deposit", { branch: "WETH", owner: OWNER, amount: (100n * E18).toString() }, { client: w.chain.client() });
+    expect(ok.ok).toBe(true);
+    const plan = JSON.parse(JSON.stringify(ok)).result.data;
+    expect(plan).toMatchObject({ unsigned: true, ready: true, steps: [{ functionName: "provideToSP", valueWei: "0", args: [(100n * E18).toString(), "false"] }] });
+    for (const bad of [{ branch: "WETH", owner: OWNER, amount: "0" }, { branch: "WETH", owner: "nope", amount: "1" }, { branch: "WETH", owner: OWNER, amount: "1", claimRewards: "maybe" }]) {
+      expect((await executeTool("liquity_plan_stability_pool_deposit", bad, { client: w.chain.client() })).ok, JSON.stringify(bad)).toBe(false);
+    }
+    const stake = await executeTool("liquity_plan_lqty_stake", { owner: OWNER, amount: "1" }, { client: w.chain.client() });
+    expect(stake.ok).toBe(true);
+    expect(JSON.parse(JSON.stringify(stake)).result.data.steps.map((s: { functionName: string }) => s.functionName)).toEqual(["approve", "depositLQTY"]);
+  });
+  it("accept no unknown fields, so a caller cannot smuggle in a target address", async () => {
+    const w = makeWorld(); addPlanWorld(w);
+    const res = await executeTool("liquity_plan_stability_pool_deposit", { branch: "WETH", owner: OWNER, amount: "1", to: OTHER, target: OTHER }, { client: w.chain.client() });
+    const props = Object.keys(agentTools.find((t) => t.name === "liquity_plan_stability_pool_deposit")!.inputSchema.properties);
+    expect(props).not.toContain("to"); expect(props).not.toContain("target");
+    if (res.ok) expect(JSON.parse(JSON.stringify(res)).result.data.steps[0].to).not.toBe(OTHER);
   });
 });
 

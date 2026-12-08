@@ -2,7 +2,7 @@
 
 **A developer toolkit for building AI agents and applications that understand and integrate with Liquity.**
 
-> Status: v0.4.0, read-only. Typed viem readers, a pinned deployment manifest, deterministic math, 21 agent tools and a stdio MCP server, covered by 140 tests against a mock JSON-RPC node. Verified live on Ethereum mainnet (Alchemy Free): `npm run smoke` (contracts, core reads, governance and staking reads, sampled branch history), `npm run doctor`, `npm run live:redemption`, and the log-free wallet Trove lookup (one wallet, WETH: found its Trove, `complete: true`). **Not yet exercised live:** Trove history, wallets with zombie Troves, and the pending-zombie and below-100%-ICR redemption paths. Not audited.
+> Status: v0.6.0 (unreleased). Free-tier Liquity V2 reads, sampled history, V2 governance and staking reads, and **unsigned** transaction plans (Stability Pool deposit/withdraw/claim, LQTY stake/unstake, Trove add/withdraw collateral, borrow, repay, change rate, close) and a Trove watch advisory. 33 agent tools and a stdio MCP server, covered by 170+ tests against a mock JSON-RPC node. The kit never holds keys, signs or sends. Verified live on Ethereum mainnet (Alchemy Free): `npm run smoke` (as of v0.4.0: contracts, core reads, governance and staking reads, sampled branch history), `npm run doctor`, `npm run live:redemption`, the log-free wallet Trove lookup, and Trove history. **New in v0.5.0/v0.6.0 and not yet exercised live:** the eleven plan tools and the Trove watch (mock-tested, plus new `npm run smoke` checks that simulate against mainnet). Not audited.
 >
 > **Unofficial.** This project is not published by, affiliated with or endorsed by Liquity. Outputs are point-in-time reads, not financial advice or redemption forecasts; verify anything you rely on.
 
@@ -24,7 +24,7 @@ This is an independent community project unless and until an official relationsh
 ## Design principles
 
 1. **Correctness before convenience.** Every value must identify its source, chain, block, units, and freshness where relevant.
-2. **Read-only first.** V1 will read protocol state and perform local deterministic calculations. It will not hold keys, sign transactions, or submit transactions.
+2. **Read-only first, then unsigned plans.** The kit reads protocol state and performs local deterministic calculations. Since v0.5.0 it can also prepare **unsigned** transaction plans (call data plus a simulation) for a fixed list of Stability Pool and LQTY staking actions. It will not hold keys, sign transactions, or submit transactions.
 3. **Explicit branch awareness.** Shared contracts and collateral-branch contracts must not be conflated.
 4. **Agent-readable, developer-usable.** Provide ordinary typed APIs and machine-readable schemas, not only prompts.
 5. **No silent assumptions.** Unknown, stale, unavailable, or estimated values remain distinguishable from zero or verified on-chain values.
@@ -66,7 +66,7 @@ ETH_RPC_URL=https://... npm run mcp      # all read tools
 npm run mcp                              # without an RPC: calculation and discovery tools only
 ```
 
-Configure an MCP client to launch that command (stdio) from the project folder. The server exposes only tools whose side effect is `read` or `compute`, marks them read-only, and never prints the RPC URL. Optional live checks: `npm run smoke` and `npm run live:redemption`.
+Configure an MCP client to launch that command (stdio) from the project folder. The server exposes only tools whose side effect is `read`, `compute` or `plan` (unsigned plans), marks them read-only, and never prints the RPC URL. Optional live checks: `npm run smoke` and `npm run live:redemption`.
 
 ## Quick start: use it from an AI agent (no coding)
 
@@ -104,7 +104,7 @@ Other MCP clients (Cursor, VS Code, Windsurf, and so on) take the same three thi
 
 3. Ask in plain language, for example: *"What is the oracle price on each Liquity branch?"*, *"What is the collateral ratio and liquidation price of WETH Trove 2241…?"*, or *"How much debt is ahead of this Trove in the redemption queue?"*. The agent picks the matching tool; every answer carries its block number and warnings.
 
-Without `ETH_RPC_URL` only the four calculation and discovery tools are offered. The server is local and read-only: it cannot send transactions, and it does not work from a browser chat (claude.ai) because it runs on your machine.
+Without `ETH_RPC_URL` only the four calculation and discovery tools are offered. The server is local: it cannot sign or send transactions (plan tools return unsigned call data only), and it does not work from a browser chat (claude.ai) because it runs on your machine.
 
 ### Real output (Ethereum mainnet, 2026-11-25)
 
@@ -113,6 +113,17 @@ Without `ETH_RPC_URL` only the four calculation and discovery tools are offered.
 `liquity_get_trove_health` for WETH Trove `2241251786…`, block 26495481: collateral 106.189 ETH, debt 58,856.69 BOLD, collateral ratio 304.18%, liquidation price $609.69, MCR 110%, `isBelowMcr: false`. The ratio and liquidation price match a hand calculation from the oracle price, collateral and debt.
 
 See [the product specification](docs/PRODUCT_SPEC.md), [architecture](docs/ARCHITECTURE.md), [roadmap](ROADMAP.md) and [implementation status](docs/IMPLEMENTATION_STATUS.md).
+
+## Transaction plans (unsigned)
+
+The `liquity_plan_*` tools prepare a transaction and simulate it from your wallet address; they never sign or send. You review the target contract, function, amounts and simulation result, then sign in your own wallet.
+
+- **Fixed allowlist:** only thirteen calls can ever appear: Stability Pool `provideToSP`, `withdrawFromSP`, `claimAllCollGains`; Governance `depositLQTY`, `withdrawLQTY`; BorrowerOperations `addColl`, `withdrawColl`, `withdrawBold`, `repayBold`, `adjustTroveInterestRate`, `closeTrove`; and `approve` on LQTY (to your own UserProxy) or on the branch collateral token (to that branch's BorrowerOperations).
+- **Targets are not user input:** contract addresses come from the verified manifest. The only address inside a plan is the LQTY approval spender, which must be your own Governance UserProxy, and approvals are for the exact amount, never unlimited.
+- **No ETH value** in any step. Amounts must be positive and fit `uint256`.
+- **Simulation:** each step is run as an `eth_call` from the owner at one pinned block. A step that would revert is reported with the reason and the plan is not `ready`. A step that depends on an earlier one (the deposit after the LQTY approval) is marked `blocked`; re-run the plan after the approval confirms.
+- **Point in time:** state can change before you sign. Check the details in your wallet.
+- Not covered yet: Trove operations, governance vote allocation, and any action that moves ETH.
 
 ## Check your RPC: `npm run doctor`
 
@@ -185,6 +196,18 @@ All integers cross the tool boundary as decimal strings. Inputs are validated ag
 | `liquity_get_governance_position` | read | A wallet's UserProxy, staked LQTY, pending V1 rewards, allocations and voting power (no logs) |
 | `liquity_get_branch_history` | read | Sampled price, debt, collateral, total collateral ratio and Stability Pool deposits over past days (no logs) |
 | `liquity_get_trove_history` | read | Sampled collateral, debt, rate and health of one Trove over past days (no logs) |
+| `liquity_plan_stability_pool_deposit` | plan | Unsigned plan to deposit BOLD in a Stability Pool, simulated from your wallet |
+| `liquity_plan_stability_pool_withdraw` | plan | Unsigned plan to withdraw BOLD (capped at your deposit) |
+| `liquity_plan_stability_pool_claim` | plan | Unsigned plan to claim stashed collateral (only valid with no deposit) |
+| `liquity_plan_lqty_stake` | plan | Unsigned plan to stake LQTY in V2 Governance: exact-amount approval to your own UserProxy, then deposit |
+| `liquity_plan_lqty_unstake` | plan | Unsigned plan to unstake unallocated LQTY |
+| `liquity_plan_trove_add_collateral` | plan | Unsigned plan to add collateral to a Trove (approval if needed), with ratio before/after |
+| `liquity_plan_trove_withdraw_collateral` | plan | Unsigned plan to withdraw collateral; blocked below the minimum ratio |
+| `liquity_plan_trove_borrow` | plan | Unsigned plan to borrow more BOLD, with the upfront fee and a cap |
+| `liquity_plan_trove_repay` | plan | Unsigned plan to repay BOLD debt (minimum debt rule enforced) |
+| `liquity_plan_trove_change_rate` | plan | Unsigned plan to change the interest rate, with on-chain insertion hints |
+| `liquity_plan_trove_close` | plan | Unsigned plan to close a Trove (repay all, get collateral back) |
+| `liquity_watch_trove` | read | Advisory health check of a Trove with suggested top-up or repay amounts to reach a target ratio |
 | `liquity_calculate_trove_metrics` | compute | Ratio and liquidation price from supplied numbers |
 | `liquity_estimate_simple_interest` | compute | Simple-interest estimate (assumptions returned) |
 

@@ -35,6 +35,27 @@
    "getDepositorYieldGainWithPending": "getDepositorYieldGainWithPending(address)->(uint256)|view",
    "getCompoundedBoldDeposit": "getCompoundedBoldDeposit(address)->(uint256)|view"
   },
+  "stabilityPoolWriteAbi": {
+   "provideToSP": "provideToSP(uint256,bool)->()|nonpayable",
+   "withdrawFromSP": "withdrawFromSP(uint256,bool)->()|nonpayable",
+   "claimAllCollGains": "claimAllCollGains()->()|nonpayable"
+  },
+  "borrowerOperationsWriteAbi": {
+   "addColl": "addColl(uint256,uint256)->()|nonpayable",
+   "withdrawColl": "withdrawColl(uint256,uint256)->()|nonpayable",
+   "withdrawBold": "withdrawBold(uint256,uint256,uint256)->()|nonpayable",
+   "repayBold": "repayBold(uint256,uint256)->()|nonpayable",
+   "adjustTroveInterestRate": "adjustTroveInterestRate(uint256,uint256,uint256,uint256,uint256)->()|nonpayable",
+   "closeTrove": "closeTrove(uint256)->()|nonpayable"
+  },
+  "hintHelpersReadAbi": {
+   "getApproxHint": "getApproxHint(uint256,uint256,uint256,uint256)->(uint256,uint256,uint256)|view",
+   "predictAdjustTroveUpfrontFee": "predictAdjustTroveUpfrontFee(uint256,uint256,uint256)->(uint256)|view",
+   "predictAdjustInterestRateUpfrontFee": "predictAdjustInterestRateUpfrontFee(uint256,uint256,uint256)->(uint256)|view"
+  },
+  "sortedTrovesReadAbi": {
+   "findInsertPosition": "findInsertPosition(uint256,uint256,uint256)->(uint256,uint256)|view"
+  },
   "multiTroveGetterAbi": {
    "getMultipleSortedTroves": "getMultipleSortedTroves(uint256,int256,uint256)->((uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,address,uint256,uint256,uint256)[])|view"
   },

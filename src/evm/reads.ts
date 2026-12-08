@@ -182,7 +182,7 @@ export async function getStabilityPoolDeposit(client: PublicClient, branch: Bran
  * the returned nextStartIndex. This reports the contract's list order, not a prediction of
  * redemption execution or eligibility.
  */
-async function resolveCollateralIndex(client: PublicClient, pin: PinnedBlock, branch: BranchId): Promise<{ registry: Address; getter: Address; collateralIndex: bigint }> {
+export async function resolveCollateralIndex(client: PublicClient, pin: PinnedBlock, branch: BranchId): Promise<{ registry: Address; getter: Address; collateralIndex: bigint }> {
   const registry = getAddress(LIQUITY_V2_MAINNET.shared.collateralRegistry.address);
   const token = getAddress(getBranchDeployment(branch).collateralToken);
   const total = await rpc("collateral registry size", () => client.readContract({ address: registry, abi: collateralRegistryReadAbi, functionName: "totalCollaterals", blockNumber: pin.blockNumber }));

@@ -69,5 +69,5 @@ Rule: no feature may require a paid RPC plan or wide `eth_getLogs`; where a free
 - [x] Phase 1 — V2 governance and LQTY staking reads (state, initiatives by address, wallet position). Mock-tested; live smoke pending.
 - [x] Phase 2 — `npm run doctor`: probes the RPC for log range and archive support, prints a ready Claude Desktop config. Mock-tested; live run pending.
 - [x] Phase 3 (first part) — sampled, block-pinned branch and Trove history, no log scans. Mock-tested; live smoke pending. Governance and Stability Pool history to follow.
-- [ ] Phase 4 — unsigned transaction plans (Stability Pool first; never signs, fixed allowlist, eth_call simulation).
+- [x] Phase 4a — unsigned plans for Stability Pool (deposit, withdraw, claim) and LQTY staking (stake, unstake): fixed allowlist, eth_call simulation, never signs. Mock-tested; live smoke pending. Next: governance vote allocation, then Trove operations (higher risk, separate design).
 - [ ] Phase 5 — hosted HTTP server design, MCP prompts, CI.

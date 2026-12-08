@@ -1,7 +1,7 @@
 import { createPublicClient, custom, decodeFunctionData, encodeEventTopics, encodeFunctionResult, numberToHex, pad, type Abi, type Address, type Hex, type PublicClient } from "viem";
 import { mainnet } from "viem/chains";
 
-export interface MockContract { abi: Abi; call(fn: string, args: readonly unknown[]): unknown }
+export interface MockContract { abi: Abi; call(fn: string, args: readonly unknown[], ctx?: { from?: Address }): unknown }
 export interface MockLog { address: Address; blockNumber: bigint; topics: Hex[]; data: Hex; logIndex: number }
 export interface MockChainOptions { chainId?: number; head?: bigint; timestamp?: bigint }
 
@@ -39,14 +39,14 @@ export class MockChain {
         return { number: numberToHex(n), hash: this.blockHash(n), parentHash: this.blockHash(n - 1n), timestamp: numberToHex(this.timestamp), transactions: [], uncles: [], nonce: "0x0000000000000000", sha3Uncles: pad("0x0", { size: 32 }), logsBloom: "0x" + "00".repeat(256), transactionsRoot: pad("0x0", { size: 32 }), stateRoot: pad("0x0", { size: 32 }), receiptsRoot: pad("0x0", { size: 32 }), miner: "0x0000000000000000000000000000000000000000", difficulty: "0x0", totalDifficulty: "0x0", extraData: "0x", size: "0x0", gasLimit: "0x1c9c380", gasUsed: "0x0", mixHash: pad("0x0", { size: 32 }), baseFeePerGas: "0x1" };
       }
       case "eth_call": {
-        const tx = params[0] as { to: Address; data?: Hex; input?: Hex };
+        const tx = params[0] as { to: Address; from?: Address; data?: Hex; input?: Hex };
         const data = (tx.data ?? tx.input) as Hex;
         const c = this.contracts.get(tx.to.toLowerCase());
         if (!c) throw new Error(`MockChain: no contract at ${tx.to}`);
         if (this.maxStateDepth !== null && /^0x/.test(String(params[1])) && this.head - BigInt(params[1]) > this.maxStateDepth) throw new Error("missing trie node: state not available");
         const { functionName, args } = decodeFunctionData({ abi: c.abi, data });
         this.calls.push({ method, blockTag: params[1], to: tx.to, fn: functionName });
-        return encodeFunctionResult({ abi: c.abi, functionName, result: c.call(functionName, (args ?? []) as readonly unknown[]) as never });
+        return encodeFunctionResult({ abi: c.abi, functionName, result: c.call(functionName, (args ?? []) as readonly unknown[], tx.from ? { from: tx.from } : {}) as never });
       }
       case "eth_getBalance": {
         this.calls.push({ method, blockTag: params[1] });

@@ -12,3 +12,5 @@ export * from "./agent-tools/capability-catalog.js";
 export * from "./abis/multi-trove-getter.js";
 export * from "./evm/doctor.js";
 export * from "./evm/history.js";
+export * from "./evm/plans.js";
+export * from "./evm/watch.js";

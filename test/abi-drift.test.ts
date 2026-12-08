@@ -7,6 +7,8 @@ import { erc20Abi } from "../src/abis/erc20.js";
 import { collateralRegistryReadAbi, multiTroveGetterAbi } from "../src/abis/multi-trove-getter.js";
 import { priceFeedAbi } from "../src/abis/price-feed.js";
 import { stabilityPoolReadAbi } from "../src/abis/stability-pool.js";
+import { borrowerOperationsWriteAbi, stabilityPoolWriteAbi } from "../src/abis/write.js";
+import { hintHelpersReadAbi, sortedTrovesReadAbi } from "../src/abis/hints.js";
 import { erc721TransferEvent, troveNftReadAbi } from "../src/abis/trove-nft.js";
 import { troveManagerReadAbi } from "../src/abis/trove-manager.js";
 import { LIQUITY_V2_MAINNET } from "../src/evm/deployments.js";
@@ -23,6 +25,10 @@ const groups: Record<string, readonly AbiFn[]> = {
   borrowerOperationsReadAbi: borrowerOperationsReadAbi as readonly AbiFn[],
   priceFeedAbi: priceFeedAbi as readonly AbiFn[],
   stabilityPoolReadAbi: stabilityPoolReadAbi as readonly AbiFn[],
+  stabilityPoolWriteAbi: stabilityPoolWriteAbi as readonly AbiFn[],
+  borrowerOperationsWriteAbi: borrowerOperationsWriteAbi as readonly AbiFn[],
+  hintHelpersReadAbi: hintHelpersReadAbi as readonly AbiFn[],
+  sortedTrovesReadAbi: sortedTrovesReadAbi as readonly AbiFn[],
   multiTroveGetterAbi: multiTroveGetterAbi as readonly AbiFn[],
   collateralRegistryReadAbi: collateralRegistryReadAbi as readonly AbiFn[]
 };

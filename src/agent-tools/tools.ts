@@ -10,6 +10,8 @@ import {
   getTrove, getTroveHealth, getWalletTroves, getWalletTroveDetails, getSortedTrovesPage, getTroveRedemptionPosition, analyzeBranchInterestRates,
   getGovernanceState, getInitiativeStates, getGovernancePosition
 } from "../evm/reads.js";
+import { planTroveAddCollateral, planTroveBorrow, planTroveChangeRate, planTroveClose, planTroveRepay, planTroveWithdrawCollateral, planLqtyStake, planLqtyUnstake, planStabilityPoolClaim, planStabilityPoolDeposit, planStabilityPoolWithdraw } from "../evm/plans.js";
+import { getTroveWatch } from "../evm/watch.js";
 import { getBranchHistory, getTroveHistory, HISTORY_MAX_DAYS, HISTORY_MAX_SAMPLES } from "../evm/history.js";
 
 export interface JsonSchemaObject {
@@ -20,7 +22,7 @@ export interface JsonSchemaObject {
 }
 export interface AgentTool {
   name: string;
-  group: "discovery" | "read" | "calculate";
+  group: "discovery" | "read" | "calculate" | "plan";
   sideEffects: SideEffect;
   description: string;
   inputSchema: JsonSchemaObject;
@@ -35,6 +37,8 @@ export type ToolOutcome =
 const UINT = "^[0-9]+$";
 const branchProp = { type: "string", enum: BRANCH_IDS, description: "Collateral branch." } as const;
 const blockProp = { type: "string", pattern: UINT, description: "Optional block number (decimal string) to pin the read to. Defaults to the latest block." } as const;
+const PLAN_NOTE = "Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).";
+const claimFlagProp = { type: "string", enum: ["true", "false"], description: "true: send pending yield and collateral gains to the wallet; false (default): keep yield in the deposit and stash collateral gains in the pool." } as const;
 const addressProp = (what: string) => ({ type: "string", pattern: "^0x[0-9a-fA-F]{40}$", description: `${what} (0x-prefixed, 20 bytes).` }) as const;
 const intProp = (what: string) => ({ type: "string", pattern: "^-?[0-9]+$", description: `${what}. Signed decimal integer string; never a JSON number.` }) as const;
 const uintProp = (what: string) => ({ type: "string", pattern: UINT, description: `${what}. Non-negative decimal integer string; never a JSON number.` }) as const;
@@ -225,6 +229,7 @@ export const agentTools: readonly AgentTool[] = [
     inputSchema: schema({ branch: branchProp, troveId: uintProp("Trove NFT ID"), daysBack: uintProp(`How far back, in days (1-${HISTORY_MAX_DAYS}); default 30`), samples: uintProp(`Number of sample points (2-${HISTORY_MAX_SAMPLES}); default 8`), blockNumber: blockProp }, ["branch", "troveId"]),
     run: (args, client) => getTroveHistory(need(client), parseBranchId(args.branch), parseUint(args.troveId, "troveId"), historyOpts(args))
   },
+  ...planTools(),
   {
     name: "liquity_calculate_trove_metrics", group: "calculate", sideEffects: "compute", requiresClient: false,
     description: "Pure calculation. collateralRatio = collateral*price/debt (1e18 = 100%, rounded down; null if debt is 0). liquidationPrice = debt*mcr/collateral (USD 1e18, rounded up; null if collateral is 0). Inputs are 1e18-scaled integers. Does not read chain state.",
@@ -264,3 +269,73 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     return { ok: false, error: { code: "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Unexpected error." } };
   }
 }
+
+function planTools(): AgentTool[] {
+  const owner = addressProp("The wallet that will sign and send the transaction");
+  const amount = (what: string) => ({ type: "string", pattern: UINT, description: `${what} in base units (decimal string, 1e18 = 1 token), greater than zero.` }) as const;
+  const base = { group: "plan", sideEffects: "plan", requiresClient: true } as const;
+  return [
+    { ...base, name: "liquity_plan_stability_pool_deposit",
+      description: `Prepare (not send) a Stability Pool deposit of BOLD on a branch via provideToSP. Simulated from the owner's address at one pinned block; checks the wallet's BOLD balance. ${PLAN_NOTE}`,
+      inputSchema: schema({ branch: branchProp, owner, amount: amount("BOLD to deposit"), claimRewards: claimFlagProp, blockNumber: blockProp }, ["branch", "owner", "amount"]),
+      run: (a, c) => planStabilityPoolDeposit(need(c), parseBranchId(a.branch), parseAddress(a.owner, "owner") as Address, parseUint(a.amount, "amount"), planOpts(a)) },
+    { ...base, name: "liquity_plan_stability_pool_withdraw",
+      description: `Prepare (not send) a Stability Pool withdrawal via withdrawFromSP. The contract caps the withdrawal at the compounded deposit and rejects withdrawals that leave the pool below its minimum. ${PLAN_NOTE}`,
+      inputSchema: schema({ branch: branchProp, owner, amount: amount("BOLD to withdraw"), claimRewards: claimFlagProp, blockNumber: blockProp }, ["branch", "owner", "amount"]),
+      run: (a, c) => planStabilityPoolWithdraw(need(c), parseBranchId(a.branch), parseAddress(a.owner, "owner") as Address, parseUint(a.amount, "amount"), planOpts(a)) },
+    { ...base, name: "liquity_plan_stability_pool_claim",
+      description: `Prepare (not send) a claim of stashed collateral via claimAllCollGains. The contract only allows this when the address has no deposit left in that pool. ${PLAN_NOTE}`,
+      inputSchema: schema({ branch: branchProp, owner, blockNumber: blockProp }, ["branch", "owner"]),
+      run: (a, c) => planStabilityPoolClaim(need(c), parseBranchId(a.branch), parseAddress(a.owner, "owner") as Address, planOpts(a)) },
+    { ...base, name: "liquity_plan_lqty_stake",
+      description: `Prepare (not send) staking LQTY in Liquity V2 Governance: an approval of exactly the amount to the owner's own Governance UserProxy (skipped if the allowance already covers it), then depositLQTY. The deposit step cannot be simulated until the approval is mined, so it is marked blocked; re-run the plan after the approval confirms. ${PLAN_NOTE}`,
+      inputSchema: schema({ owner, amount: amount("LQTY to stake"), blockNumber: blockProp }, ["owner", "amount"]),
+      run: (a, c) => planLqtyStake(need(c), parseAddress(a.owner, "owner") as Address, parseUint(a.amount, "amount"), planOpts(a)) },
+    { ...base, name: "liquity_plan_lqty_unstake",
+      description: `Prepare (not send) unstaking LQTY from Liquity V2 Governance via withdrawLQTY. Only unallocated LQTY can be withdrawn; LQTY allocated to initiatives must be reset first, which this kit does not plan. The call also sends pending V1 staking rewards to the wallet. ${PLAN_NOTE}`,
+      inputSchema: schema({ owner, amount: amount("LQTY to unstake"), blockNumber: blockProp }, ["owner", "amount"]),
+      run: (a, c) => planLqtyUnstake(need(c), parseAddress(a.owner, "owner") as Address, parseUint(a.amount, "amount"), planOpts(a)) },
+    ...troveTools(base, owner, amount)
+  ];
+}
+const planOpts = (a: Record<string, unknown>) => ({ ...opt(a), ...(a.claimRewards === undefined ? {} : { claimRewards: String(a.claimRewards) }) });
+
+function troveTools(base: { group: "plan"; sideEffects: "plan"; requiresClient: true }, owner: Prop, amount: (what: string) => Prop): AgentTool[] {
+  const t = (a: Record<string, unknown>) => [need2(a), parseAddress(a.owner, "owner") as Address, parseUint(a.troveId, "troveId")] as const;
+  const need2 = (a: Record<string, unknown>) => parseBranchId(a.branch);
+  const fee = { type: "string", pattern: UINT, description: "Optional cap on the upfront interest fee in BOLD base units. Default: the contract's own prediction plus 10%." } as const;
+  const common = { branch: branchProp, owner, troveId: uintProp("Trove NFT ID"), blockNumber: blockProp };
+  const feeOpts = (a: Record<string, unknown>) => ({ ...opt(a), ...(a.maxUpfrontFee === undefined ? {} : { maxUpfrontFee: String(a.maxUpfrontFee) }) });
+  return [
+    { ...base, name: "liquity_plan_trove_add_collateral",
+      description: `Prepare (not send) adding collateral to a Trove (an approval to BorrowerOperations if needed, then addColl). Anyone may top up a Trove. Shows the collateral ratio before and after. ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, amount: amount("Collateral to add") }, ["branch", "owner", "troveId", "amount"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveAddCollateral(need(c), b, o, id, parseUint(a.amount, "amount"), opt(a)); } },
+    { ...base, name: "liquity_plan_trove_withdraw_collateral",
+      description: `Prepare (not send) withdrawing collateral from a Trove via withdrawColl. Owner only; blocked if the result would fall below the branch minimum collateral ratio. ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, amount: amount("Collateral to withdraw") }, ["branch", "owner", "troveId", "amount"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveWithdrawCollateral(need(c), b, o, id, parseUint(a.amount, "amount"), opt(a)); } },
+    { ...base, name: "liquity_plan_trove_borrow",
+      description: `Prepare (not send) borrowing more BOLD against a Trove via withdrawBold. Owner only. Includes the upfront interest fee (7 days of interest) with a cap, and enforces the minimum collateral ratio. ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, amount: amount("BOLD to borrow"), maxUpfrontFee: fee }, ["branch", "owner", "troveId", "amount"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveBorrow(need(c), b, o, id, parseUint(a.amount, "amount"), feeOpts(a)); } },
+    { ...base, name: "liquity_plan_trove_repay",
+      description: `Prepare (not send) repaying BOLD debt on a Trove via repayBold. Anyone holding BOLD may repay; the remaining debt must stay at or above the 2000 BOLD minimum (use close instead to repay everything). ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, amount: amount("BOLD to repay") }, ["branch", "owner", "troveId", "amount"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveRepay(need(c), b, o, id, parseUint(a.amount, "amount"), opt(a)); } },
+    { ...base, name: "liquity_plan_trove_change_rate",
+      description: `Prepare (not send) changing a Trove's annual interest rate via adjustTroveInterestRate, with insertion hints computed on-chain. Owner only. Rate is 1e18 = 100%, between 0.5% and 250%. Changing it within a short time of the last change can incur an upfront fee, capped by maxUpfrontFee. ${PLAN_NOTE}`,
+      inputSchema: schema({ ...common, newRate: { type: "string", pattern: UINT, description: "New annual interest rate, 1e18 = 100%." }, maxUpfrontFee: fee }, ["branch", "owner", "troveId", "newRate"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveChangeRate(need(c), b, o, id, parseUint(a.newRate, "newRate"), feeOpts(a)); } },
+    { ...base, name: "liquity_plan_trove_close",
+      description: `Prepare (not send) closing a Trove via closeTrove: repays the entire debt from the owner's BOLD and returns the collateral and 0.0375 WETH gas compensation. Owner only; zombie Troves can be closed. ${PLAN_NOTE}`,
+      inputSchema: schema(common, ["branch", "owner", "troveId"]),
+      run: (a, c) => { const [b, o, id] = t(a); return planTroveClose(need(c), b, o, id, opt(a)); } },
+    { name: "liquity_watch_trove", group: "read", sideEffects: "read", requiresClient: true,
+      description: "Advisory health check of one Trove: status (healthy, caution, danger, liquidatable, zombie), collateral ratio versus the branch minimum, how far the price can fall before liquidation, and suggested actions (collateral to add or BOLD to repay) to reach a target ratio, each naming the plan tool that would prepare it. Read-only; the bands are this kit's convention, not Liquity rules.",
+      inputSchema: schema({ branch: branchProp, troveId: uintProp("Trove NFT ID"), targetCollateralRatio: { type: "string", pattern: UINT, description: "Optional target ratio, 1e18 = 100%. Default: branch minimum plus 50 percentage points." }, blockNumber: blockProp }, ["branch", "troveId"]),
+      run: (a, c) => getTroveWatch(need(c), parseBranchId(a.branch), parseUint(a.troveId, "troveId"), { ...opt(a), ...(a.targetCollateralRatio === undefined ? {} : { targetCollateralRatio: String(a.targetCollateralRatio) }) }) }
+  ];
+}
+
+type Prop = { type: "string"; description?: string; enum?: readonly string[]; pattern?: string };
