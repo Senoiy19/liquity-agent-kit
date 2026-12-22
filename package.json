@@ -1,6 +1,6 @@
 {
   "name": "liquity-agent-kit",
-  "version": "0.8.0",
+  "version": "0.16.1",
   "private": true,
   "description": "TypeScript integration toolkit for Liquity V2 agents: free-tier reads and unsigned transaction plans (never signs)",
   "license": "MIT",
@@ -19,7 +19,13 @@
     "check": "npm run typecheck && vitest run",
     "abi:extract": "tsx scripts/extract-upstream-signatures.ts",
     "live:redemption": "tsx scripts/live-redemption.ts",
-    "mcp": "tsx src/mcp/stdio.ts"
+    "mcp": "tsx src/mcp/stdio.ts",
+    "mcp:http": "tsx scripts/mcp-http.ts",
+    "signer": "tsx scripts/signer.ts",
+    "watch": "tsx scripts/watch.ts",
+    "agent": "tsx scripts/agent.ts",
+    "advice": "tsx scripts/advice.ts",
+    "venues": "tsx scripts/venues.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

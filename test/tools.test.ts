@@ -15,7 +15,8 @@ describe("tool definitions", () => {
       expect(t.inputSchema.additionalProperties).toBe(false);
       for (const r of t.inputSchema.required ?? []) expect(t.inputSchema.properties).toHaveProperty(r);
       expect(t.description.length).toBeGreaterThan(40);
-      expect(t.requiresClient).toBe(t.sideEffects === "read" || t.sideEffects === "plan");
+      // The wallet-send tool talks to the local signer, which has its own RPC client, so it does not need one here.
+      expect(t.requiresClient).toBe(t.name === "liquity_send_plan_to_wallet" ? false : t.sideEffects === "read" || t.sideEffects === "plan");
     }
     expect(agentToolCatalog).toHaveLength(agentTools.length);
   });

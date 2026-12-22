@@ -1,0 +1,14 @@
+{
+  "name": "your first name",
+  "wallets": ["0xYOUR_WALLET_ADDRESS"],
+  "telegramAllowedChatIds": ["YOUR_TELEGRAM_CHAT_ID"],
+  "watchEverySeconds": 300,
+  "live": false,
+  "venueAlerts": true,
+  "maxLogRange": 10,
+  "governanceReminders": true,
+  "governanceInitiatives": [],
+  "watch": [
+    { "branch": "WETH", "troveId": "PASTE_YOUR_TROVE_ID", "owner": "0xYOUR_WALLET_ADDRESS", "targetRatioPercent": 180, "queueAt": "danger", "maxTopUp": "0.5" }
+  ]
+}

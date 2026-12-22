@@ -2,7 +2,7 @@
  * UNSIGNED transaction plans. This module prepares call data and simulates it; it never holds a key, signs or sends.
  *
  * Safety design (each point is tested in test/plans.test.ts):
- *  1. A closed allowlist: eighteen (contract, function) pairs and nothing else. There is no generic "call anything" path.
+ *  1. A closed allowlist: nineteen (contract, function) pairs and nothing else. There is no generic "call anything" path.
  *  2. Target addresses come from the kit's verified manifest (or, for LQTY, a pinned constant cross-checked against
  *     Governance on-chain). No address that decides where a call goes is taken from user input.
  *  3. The only address argument any plan carries is the LQTY `approve` spender, which must equal the owner's own
@@ -17,7 +17,7 @@ import { erc20Abi } from "../abis/erc20.js";
 import { governanceReadAbi } from "../abis/governance.js";
 import { troveManagerReadAbi } from "../abis/trove-manager.js";
 import { hintHelpersReadAbi, sortedTrovesReadAbi } from "../abis/hints.js";
-import { borrowerOperationsWriteAbi, erc20AllowanceAbi, erc20ApproveAbi, governanceWriteAbi, stabilityPoolWriteAbi } from "../abis/write.js";
+import { borrowerOperationsWriteAbi, collateralRegistryWriteAbi, erc20AllowanceAbi, erc20ApproveAbi, governanceWriteAbi, stabilityPoolWriteAbi } from "../abis/write.js";
 import { LiquityAgentKitError } from "../core/errors.js";
 import { parseBranchId, parseUint } from "../core/branches.js";
 import { collateralRatio, liquidationPrice } from "../core/math.js";
@@ -25,7 +25,8 @@ import { BRANCH_IDS, type BranchId, type PlanImpact, type PlanStep, type ReadRes
 import { getBranchDeployment, LIQUITY_V2_MAINNET } from "./deployments.js";
 import { pinBlock, parseAddress, provenanceFor } from "./pin.js";
 import { readDelegation } from "./delegation.js";
-import { getBranchParameters, getBranchPrice, getGovernancePosition, getStabilityPoolDeposit, getTroveHealth, resolveCollateralIndex } from "./reads.js";
+import { collateralRegistryReadAbi } from "../abis/multi-trove-getter.js";
+import { getBranchParameters, getBranchPrice, getStabilityPoolState, getGovernancePosition, getStabilityPoolDeposit, getTroveHealth, resolveCollateralIndex } from "./reads.js";
 
 /** Official LQTY token. Cross-checked against Governance.lqty() on every plan and by `npm run smoke`. */
 export const LQTY_TOKEN_MAINNET: Address = getAddress("0x6DEA81C8171D0bA574754EF6F8b412F2Ed88c54D");
@@ -50,6 +51,7 @@ export const PLAN_ALLOWLIST = {
   "bo.setRemoveManagerWithReceiver": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "setRemoveManagerWithReceiver" },
   "bo.setInterestIndividualDelegate": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "setInterestIndividualDelegate" },
   "bo.removeInterestIndividualDelegate": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "removeInterestIndividualDelegate" },
+  "registry.redeemCollateral": { contract: "CollateralRegistry", abi: collateralRegistryWriteAbi as Abi, functionName: "redeemCollateral" },
   "bo.closeTrove": { contract: "BorrowerOperations", abi: borrowerOperationsWriteAbi as Abi, functionName: "closeTrove" },
   "collateral.approve": { contract: "CollateralToken", abi: erc20ApproveAbi as Abi, functionName: "approve" }
 } as const;
@@ -59,6 +61,7 @@ function allowedTargets(contract: ContractName): Set<string> {
   if (contract === "StabilityPool") return new Set(BRANCH_IDS.map((b) => getAddress(getBranchDeployment(b).contracts.stabilityPool)));
   if (contract === "Governance") return new Set([getAddress(LIQUITY_V2_MAINNET.shared.governance.address)]);
   if (contract === "BorrowerOperations") return new Set(BRANCH_IDS.map((b) => getAddress(getBranchDeployment(b).contracts.borrowerOperations)));
+  if (contract === "CollateralRegistry") return new Set([getAddress(LIQUITY_V2_MAINNET.shared.collateralRegistry.address)]);
   if (contract === "CollateralToken") return new Set(BRANCH_IDS.map((b) => getAddress(getBranchDeployment(b).collateralToken)));
   return new Set([LQTY_TOKEN_MAINNET]);
 }
@@ -87,6 +90,13 @@ export function assertPlanStepAllowed(step: PlanStep, context: { approvalSpender
     if (!branch || typeof spender !== "string" || !okSpenders.has(getAddress(spender))) {
       throw new LiquityAgentKitError("INTERNAL_ERROR", "A collateral approval may only name a BorrowerOperations of the matching branch as spender (WETH may also name another branch's, for the gas compensation).");
     }
+  }
+  if (step.functionName === "redeemCollateral") {
+    const args = (decoded.args ?? []) as readonly unknown[];
+    const [amt, iterations, maxFee] = [args[0], args[1], args[2]] as bigint[];
+    if (!(amt! > 0n)) throw new LiquityAgentKitError("INTERNAL_ERROR", "redeemCollateral needs a positive amount.");
+    if (!(iterations! >= 1n && iterations! <= 100n)) throw new LiquityAgentKitError("INTERNAL_ERROR", "redeemCollateral iterations must be between 1 and 100.");
+    if (!(maxFee! >= MIN_REDEMPTION_FEE && maxFee! <= WAD_ONE)) throw new LiquityAgentKitError("INTERNAL_ERROR", "redeemCollateral max fee must be between 0.5% and 100%.");
   }
   if (step.functionName === "setRemoveManagerWithReceiver") {
     // The receiver of a helper's withdrawals must be the owner, or both zero to revoke. A plan can never route funds elsewhere.
@@ -570,4 +580,75 @@ export async function planTroveRevokeHelpers(client: PublicClient, branch: Branc
   }
   const plan = await buildPlan(client, `Revoke the helpers of ${b} Trove ${id}`, who, pin.blockNumber, specs, [`Remove every helper from Trove ${id}: ${specs.map((x) => x.label).join("; ") || "none set"}.`, "Afterwards only you can withdraw, borrow, close or change the rate; anyone may add collateral or repay again."], pre, { owner: who });
   return { data: plan, provenance: provenanceFor(pin, [bo]), warnings: [NOTICE] };
+}
+
+const MIN_REDEMPTION_FEE = 5n * 10n ** 15n; // 0.5%, REDEMPTION_FEE_FLOOR in Constants.sol
+const WAD_ONE = 10n ** 18n;
+export interface RedeemOptions extends PlanOptions { maxFee?: bigint | string; maxIterationsPerCollateral?: bigint | string }
+
+/**
+ * Unsigned plan: redeem BOLD for collateral through the protocol (`CollateralRegistry.redeemCollateral`). It burns the owner's BOLD and
+ * returns collateral from the lowest-interest-rate Troves of every redeemable branch, split by each branch's unbacked debt. The
+ * per-branch split, the fee and the collateral received are estimates; the contract decides the real result.
+ */
+export async function planRedeemBold(client: PublicClient, owner: Address, amount: bigint | string, options: RedeemOptions = {}): Promise<ReadResult<TransactionPlan>> {
+  const who = parseAddress(owner, "owner"), amt = parseAmount(amount, "amount");
+  const iterations = options.maxIterationsPerCollateral === undefined ? 10n : parseUint(options.maxIterationsPerCollateral, "maxIterationsPerCollateral");
+  if (iterations < 1n || iterations > 50n) throw new LiquityAgentKitError("INVALID_INPUT", "maxIterationsPerCollateral must be between 1 and 50.");
+  const pin = await pinBlock(client, options.blockNumber === undefined ? undefined : { blockNumber: options.blockNumber });
+  const registry = getAddress(LIQUITY_V2_MAINNET.shared.collateralRegistry.address), bold = getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address);
+  const warnings = [NOTICE];
+  const ro = { blockNumber: pin.blockNumber };
+  const [balance, branches] = await Promise.all([
+    read("BOLD balance", () => client.readContract({ address: bold, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber: pin.blockNumber })),
+    Promise.all(BRANCH_IDS.map(async (b) => {
+      try {
+        const [p, px, sp] = await Promise.all([getBranchParameters(client, b, ro), getBranchPrice(client, b, ro), getStabilityPoolState(client, b, ro)]);
+        const price = px.data.price, tcr = collateralRatio(p.data.totalCollateral, price, p.data.totalDebt);
+        const redeemable = !p.data.isShutdown && (tcr === null || tcr >= p.data.scr);
+        const unbacked = p.data.totalDebt > sp.data.totalBoldDeposits ? p.data.totalDebt - sp.data.totalBoldDeposits : 0n;
+        return { branch: b, price, redeemable, unbacked, debt: p.data.totalDebt, symbol: getBranchDeployment(b).collateralSymbol };
+      } catch (e) {
+        warnings.push(`Could not read the ${b} branch (${reasonOf(e)}); it is left out of the estimate.`);
+        return null;
+      }
+    }))]);
+  const live = branches.filter((x): x is NonNullable<typeof x> => x !== null && x.redeemable);
+  let totalUnbacked = live.reduce((s, x) => s + x.unbacked, 0n);
+  // When nothing is unbacked the contract splits by branch size; mirror that for the estimate.
+  const weights = totalUnbacked === 0n ? live.map((x) => ({ ...x, unbacked: x.debt })) : live;
+  const totalWeight = weights.reduce((s, x) => s + x.unbacked, 0n);
+  let effective = amt;
+  if (totalUnbacked > 0n && amt > totalUnbacked) {
+    effective = totalUnbacked;
+    warnings.push(`Only ${fmt(totalUnbacked)} BOLD can be redeemed in one go (the protocol's total unbacked amount), so ${fmt(amt - totalUnbacked)} BOLD would stay in your wallet. Run a second redemption for the rest.`);
+  }
+  let rate = 0n, feeBold = 0n, pre: string | null = null;
+  if (!live.length || totalWeight === 0n) pre = "No branch can be redeemed from right now (shut down, below the shutdown threshold, or unreadable).";
+  else {
+    [rate, feeBold] = await Promise.all([
+      read("the redemption rate", () => client.readContract({ address: registry, abi: collateralRegistryReadAbi, functionName: "getRedemptionRateForRedeemedAmount", args: [effective], blockNumber: pin.blockNumber })) as Promise<bigint>,
+      read("the redemption fee", () => client.readContract({ address: registry, abi: collateralRegistryReadAbi, functionName: "getEffectiveRedemptionFeeInBold", args: [effective], blockNumber: pin.blockNumber })) as Promise<bigint>]);
+  }
+  const maxFee = options.maxFee === undefined ? (() => { const c = rate + rate / 10n; return c < MIN_REDEMPTION_FEE ? MIN_REDEMPTION_FEE : c > WAD_ONE ? WAD_ONE : c; })() : parseUint(options.maxFee, "maxFee");
+  if (maxFee < MIN_REDEMPTION_FEE || maxFee > WAD_ONE) throw new LiquityAgentKitError("INVALID_INPUT", "maxFee must be between 0.5% and 100% (1e18 = 100%).");
+  if (!pre && balance < amt) pre = `The wallet holds ${fmt(balance)} BOLD, less than the ${fmt(amt)} BOLD to redeem.`;
+  if (!pre && rate > maxFee) pre = `The current redemption fee for this amount is about ${pct(rate)}, above your cap of ${pct(maxFee)}; the contract would reject it.`;
+  const split = weights.map((x) => {
+    const share = totalWeight === 0n ? 0n : (effective * x.unbacked) / totalWeight;
+    const drawn = x.price === 0n ? 0n : (share * WAD_ONE) / x.price, received = drawn - (drawn * rate) / WAD_ONE;
+    return { ...x, share, received };
+  }).filter((x) => x.share > 0n);
+  const usdTotal = split.reduce((s, x) => s + (x.received * x.price) / WAD_ONE, 0n);
+  const plan = await buildPlan(client, "Redeem BOLD for collateral", who, pin.blockNumber,
+    [{ kind: "registry.redeemCollateral", label: `Redeem ${fmt(amt)} BOLD for collateral (fee cap ${pct(maxFee)}, up to ${iterations} Troves per branch)`, to: registry, args: [amt, iterations, maxFee], display: [amt.toString(), iterations.toString(), maxFee.toString()] }],
+    [`Swap ${fmt(effective)} BOLD for collateral at face value ($1 of collateral per BOLD, before the fee). The protocol takes it from the lowest-interest-rate Troves.`,
+      `Estimated fee: about ${pct(rate)} (${fmt(feeBold)} BOLD worth). Your cap: ${pct(maxFee)}; the contract rejects the redemption if the fee would be higher.`,
+      split.length ? `Estimated result, split across branches by unbacked debt: ${split.map((x) => `${fmt(x.received)} ${x.symbol} (from ${fmt(x.share)} BOLD)`).join("; ")}. About $${fmt(usdTotal)} of collateral at oracle prices.` : "No collateral estimate is available.",
+      `BOLD in wallet: ${fmt(balance)}. No approval is needed: the redemption burns your BOLD directly.`], pre, {});
+  warnings.push("The split, fee and amounts received are estimates: other redemptions or price moves before your transaction is mined change them. The contract's own checks decide.",
+    `At most ${iterations} Troves are drawn per branch. If that is not enough to cover the amount, the rest of your BOLD is simply not redeemed and stays in your wallet.`,
+    "Redemption pays face value: $1 of collateral per BOLD minus the fee. If BOLD trades above $1 on the market, selling it may give more; below $1 this is usually the better route. This kit does not know the market price.",
+    "Redemptions are taken from the lowest-interest-rate Troves, which lose that collateral and debt (they are not liquidated). That is how the protocol holds BOLD at its peg.");
+  return { data: plan, provenance: provenanceFor(pin, [registry, bold]), warnings };
 }

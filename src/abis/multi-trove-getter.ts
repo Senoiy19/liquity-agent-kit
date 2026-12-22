@@ -30,5 +30,7 @@ export const multiTroveGetterAbi = [
 
 export const collateralRegistryReadAbi = [
   { type: "function", name: "totalCollaterals", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "getRedemptionRateForRedeemedAmount", stateMutability: "view", inputs: [{ name: "_redeemAmount", type: "uint256" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "getEffectiveRedemptionFeeInBold", stateMutability: "view", inputs: [{ name: "_redeemAmount", type: "uint256" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "getToken", stateMutability: "view", inputs: [{ name: "_index", type: "uint256" }], outputs: [{ type: "address" }] }
 ] as const;
