@@ -14,8 +14,10 @@ export class MockChain {
   maxLogRange: bigint | null = null;
   maxStateDepth: bigint | null = null;
   readonly codeAddresses = new Set<string>();
+  /** Mined transactions by hash, for tests of the wallet signer. `mined: false` means known but not yet in a block. */
+  readonly txs = new Map<string, { from: Address; to: Address; input: Hex; value?: bigint; status?: "success" | "reverted"; mined?: boolean }>();
   readonly calls: Array<{ method: string; blockTag?: string; to?: string; fn?: string }> = [];
-  chainId: number; head: bigint; timestamp: bigint;
+  chainId: number; head: bigint; timestamp: bigint; gasPrice = 20_000_000_000n;
   constructor(o: MockChainOptions = {}) { this.chainId = o.chainId ?? 1; this.head = o.head ?? 24_000_000n; this.timestamp = o.timestamp ?? 1_790_000_000n; }
 
   add(address: Address, contract: MockContract) { this.contracts.set(address.toLowerCase(), contract); }
@@ -53,6 +55,7 @@ export class MockChain {
         if (this.maxStateDepth !== null && this.head - BigInt(params[1]) > this.maxStateDepth) throw new Error("missing trie node: state not available");
         return "0x0";
       }
+      case "eth_gasPrice": return numberToHex(this.gasPrice);
       case "eth_getCode": { this.calls.push({ method }); const a = String(params[0]).toLowerCase(); return this.contracts.has(a) || this.codeAddresses.has(a) ? "0x6000" : "0x"; }
       case "eth_getLogs": {
         const f = params[0] as { address?: Address; fromBlock: Hex; toBlock: Hex; topics?: Array<Hex | null> };
@@ -63,6 +66,15 @@ export class MockChain {
           && (!f.address || l.address.toLowerCase() === String(f.address).toLowerCase())
           && (f.topics ?? []).every((t, i) => t === null || t === undefined || (Array.isArray(t) ? t.includes(l.topics[i]!) : t.toLowerCase() === l.topics[i]!.toLowerCase())))
           .map((l) => ({ address: l.address, topics: l.topics, data: l.data, blockNumber: numberToHex(l.blockNumber), blockHash: this.blockHash(l.blockNumber), transactionHash: pad(numberToHex(l.blockNumber), { size: 32 }), transactionIndex: "0x0", logIndex: numberToHex(l.logIndex), removed: false }));
+      }
+      case "eth_getTransactionByHash": {
+        const t = this.txs.get(String(params[0]).toLowerCase()); if (!t) return null;
+        const z = pad("0x0", { size: 32 });
+        return { blockHash: this.blockHash(this.head), blockNumber: numberToHex(this.head), from: t.from, gas: "0x30d40", gasPrice: "0x1", hash: params[0], input: t.input, nonce: "0x1", to: t.to, transactionIndex: "0x0", value: numberToHex(t.value ?? 0n), type: "0x0", v: "0x1b", r: z, s: z };
+      }
+      case "eth_getTransactionReceipt": {
+        const t = this.txs.get(String(params[0]).toLowerCase()); if (!t || t.mined === false) return null;
+        return { blockHash: this.blockHash(this.head), blockNumber: numberToHex(this.head), contractAddress: null, cumulativeGasUsed: "0x5208", effectiveGasPrice: "0x1", from: t.from, gasUsed: "0x5208", logs: [], logsBloom: "0x" + "00".repeat(256), status: t.status === "reverted" ? "0x0" : "0x1", to: t.to, transactionHash: params[0], transactionIndex: "0x0", type: "0x0" };
       }
       default: throw new Error(`MockChain: unsupported method ${method}`);
     }

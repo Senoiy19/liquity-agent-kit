@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { collateralRegistryReadAbi, multiTroveGetterAbi } from "../src/abis/multi-trove-getter.js";
+import { collateralRegistryWriteAbi } from "../src/abis/write.js";
 import { borrowerOperationsReadAbi } from "../src/abis/borrower-operations.js";
 import { priceFeedAbi } from "../src/abis/price-feed.js";
 import { stabilityPoolReadAbi } from "../src/abis/stability-pool.js";
@@ -33,6 +34,7 @@ const GROUPS: Record<string, { abi: readonly AbiFn[]; sources: string[] }> = {
   hintHelpersReadAbi: { abi: hintHelpersReadAbi as readonly AbiFn[], sources: ["Interfaces/IHintHelpers.sol", "HintHelpers.sol"] },
   sortedTrovesReadAbi: { abi: sortedTrovesReadAbi as readonly AbiFn[], sources: ["Interfaces/ISortedTroves.sol", "SortedTroves.sol"] },
   multiTroveGetterAbi: { abi: multiTroveGetterAbi as readonly AbiFn[], sources: ["Interfaces/IMultiTroveGetter.sol", "MultiTroveGetter.sol"] },
+  collateralRegistryWriteAbi: { abi: collateralRegistryWriteAbi as readonly AbiFn[], sources: ["Interfaces/ICollateralRegistry.sol", "CollateralRegistry.sol"] },
   collateralRegistryReadAbi: { abi: collateralRegistryReadAbi as readonly AbiFn[], sources: ["Interfaces/ICollateralRegistry.sol", "CollateralRegistry.sol"] }
 };
 

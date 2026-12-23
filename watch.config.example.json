@@ -1,0 +1,14 @@
+{
+  "intervalSeconds": 300,
+  "reminderHours": 6,
+  "troves": [
+    {
+      "branch": "WETH",
+      "troveId": "PASTE_YOUR_TROVE_ID",
+      "owner": "0xYOUR_WALLET_ADDRESS",
+      "targetRatioPercent": 180,
+      "queueAt": "danger",
+      "maxTopUp": "0.5"
+    }
+  ]
+}

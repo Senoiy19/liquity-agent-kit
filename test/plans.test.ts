@@ -187,8 +187,8 @@ describe("safety: the allowlist cannot be escaped", () => {
     const { approve, proxy } = await good();
     expect(() => assertPlanStepAllowed({ ...approve, to: getAddress(LIQUITY_V2_MAINNET.shared.boldToken.address) }, { approvalSpender: proxy })).toThrow(/not an allowlisted/);
   });
-  it("keeps the allowlist to exactly eighteen calls", () => {
-    expect(Object.keys(PLAN_ALLOWLIST).sort()).toEqual(["bo.addColl", "bo.adjustTroveInterestRate", "bo.closeTrove", "bo.openTrove", "bo.removeInterestIndividualDelegate", "bo.repayBold", "bo.setAddManager", "bo.setInterestIndividualDelegate", "bo.setRemoveManagerWithReceiver", "bo.withdrawBold", "bo.withdrawColl", "collateral.approve", "gov.depositLQTY", "gov.withdrawLQTY", "lqty.approve", "sp.claimAllCollGains", "sp.provideToSP", "sp.withdrawFromSP"]);
+  it("keeps the allowlist to exactly nineteen calls", () => {
+    expect(Object.keys(PLAN_ALLOWLIST).sort()).toEqual(["bo.addColl", "bo.adjustTroveInterestRate", "bo.closeTrove", "bo.openTrove", "bo.removeInterestIndividualDelegate", "bo.repayBold", "bo.setAddManager", "bo.setInterestIndividualDelegate", "bo.setRemoveManagerWithReceiver", "bo.withdrawBold", "bo.withdrawColl", "collateral.approve", "gov.depositLQTY", "gov.withdrawLQTY", "lqty.approve", "registry.redeemCollateral", "sp.claimAllCollGains", "sp.provideToSP", "sp.withdrawFromSP"]);
   });
   it("pins the LQTY token and the write ABIs to their Solidity signatures", () => {
     expect(LQTY_TOKEN_MAINNET).toBe(LQTY_TOKEN);

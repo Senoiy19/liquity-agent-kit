@@ -10,8 +10,12 @@ import {
   getTrove, getTroveHealth, getWalletTroves, getWalletTroveDetails, getSortedTrovesPage, getTroveRedemptionPosition, analyzeBranchInterestRates,
   getGovernanceState, getInitiativeStates, getGovernancePosition
 } from "../evm/reads.js";
+import { readSignerConfig } from "../signer/config.js";
 import { getTroveDelegation } from "../evm/delegation.js";
-import { planTroveSetAddManager, planTroveSetRateDelegate, planTroveSetRemoveManager, planTroveRevokeHelpers, planTroveOpen, planTroveAddCollateral, planTroveBorrow, planTroveChangeRate, planTroveClose, planTroveRepay, planTroveWithdrawCollateral, planLqtyStake, planLqtyUnstake, planStabilityPoolClaim, planStabilityPoolDeposit, planStabilityPoolWithdraw } from "../evm/plans.js";
+import { getPositionAdvice, getYieldOverview } from "../evm/yields.js";
+import { getGovernanceReminders } from "../evm/governance-reminders.js";
+import { analyzeBoldRoutes } from "../evm/routes.js";
+import { planTroveSetAddManager, planTroveSetRateDelegate, planTroveSetRemoveManager, planTroveRevokeHelpers, planTroveOpen, planTroveAddCollateral, planTroveBorrow, planTroveChangeRate, planTroveClose, planRedeemBold, planTroveRepay, planTroveWithdrawCollateral, planLqtyStake, planLqtyUnstake, planStabilityPoolClaim, planStabilityPoolDeposit, planStabilityPoolWithdraw } from "../evm/plans.js";
 import { getTroveWatch } from "../evm/watch.js";
 import { getBranchHistory, getTroveHistory, HISTORY_MAX_DAYS, HISTORY_MAX_SAMPLES } from "../evm/history.js";
 
@@ -231,6 +235,7 @@ export const agentTools: readonly AgentTool[] = [
     run: (args, client) => getTroveHistory(need(client), parseBranchId(args.branch), parseUint(args.troveId, "troveId"), historyOpts(args))
   },
   ...planTools(),
+  sendToWalletTool(),
   {
     name: "liquity_calculate_trove_metrics", group: "calculate", sideEffects: "compute", requiresClient: false,
     description: "Pure calculation. collateralRatio = collateral*price/debt (1e18 = 100%, rounded down; null if debt is 0). liquidationPrice = debt*mcr/collateral (USD 1e18, rounded up; null if collateral is 0). Inputs are 1e18-scaled integers. Does not read chain state.",
@@ -336,6 +341,26 @@ function troveTools(base: { group: "plan"; sideEffects: "plan"; requiresClient: 
       description: `Prepare (not send) closing a Trove via closeTrove: repays the entire debt from the owner's BOLD and returns the collateral and 0.0375 WETH gas compensation. Owner only; zombie Troves can be closed. ${PLAN_NOTE}`,
       inputSchema: schema(common, ["branch", "owner", "troveId"]),
       run: (a, c) => { const [b, o, id] = t(a); return planTroveClose(need(c), b, o, id, opt(a)); } },
+    { ...base, name: "liquity_plan_redeem_bold",
+      description: `Prepare (not send) a protocol redemption: swap BOLD for collateral at face value ($1 per BOLD minus a fee) through CollateralRegistry.redeemCollateral. The protocol takes collateral from the lowest-interest-rate Troves on every redeemable branch, split by unbacked debt. This is NOT closing or repaying the owner's own Trove (use liquity_plan_trove_close or liquity_plan_trove_repay for that). Shows the estimated fee and collateral received; maxFee defaults to the current fee plus 10%. No approval needed. ${PLAN_NOTE}`,
+      inputSchema: schema({ owner, amount: amount("BOLD to redeem"), maxFee: { type: "string", pattern: UINT, description: "Optional cap on the redemption fee, 1e18 = 100%, between 0.5% and 100%. Default: current fee plus 10%." }, maxIterationsPerCollateral: { type: "string", pattern: UINT, description: "Optional: most Troves to draw from per branch, 1 to 50. Default 10." }, blockNumber: blockProp }, ["owner", "amount"]),
+      run: (a, c) => planRedeemBold(need(c), parseAddress(a.owner, "owner") as Address, parseUint(a.amount, "amount"), { ...planOpts(a), ...(a.maxFee === undefined ? {} : { maxFee: parseUint(a.maxFee, "maxFee") }), ...(a.maxIterationsPerCollateral === undefined ? {} : { maxIterationsPerCollateral: parseUint(a.maxIterationsPerCollateral, "maxIterationsPerCollateral") }) }) },
+    { name: "liquity_get_governance_reminders", group: "read", sideEffects: "read", requiresClient: true,
+      description: "What a wallet should do in Liquity V2 Governance this epoch, and by when: time left to add votes (new votes close 24 h before the epoch ends), unallocated LQTY, pending staking rewards, the protocol-incentivised-liquidity (PIL) budget accrued for initiatives, and problems with initiatives the wallet votes for (below threshold, eligible for unregistration, claimable BOLD). The Governance contract keeps no list of initiatives, so pass the initiative addresses to check (up to 25). Information only; the kit cannot prepare votes yet.",
+      inputSchema: schema({ owner: addressProp("Wallet address"), initiatives: addressListProp("Initiative addresses to check (the voting site lists them)"), blockNumber: blockProp }, ["owner"]),
+      run: (a, c) => getGovernanceReminders(need(c), parseAddress(a.owner, "owner"), { ...(a.initiatives === undefined ? {} : { initiatives: parseAddressList(a.initiatives, "initiatives") }), ...opt(a) }) },
+    { name: "liquity_analyze_bold_routes", group: "read", sideEffects: "read", requiresClient: true,
+      description: "Compares where an amount of BOLD earns most after gas: holding, each branch's Stability Pool and third-party venues (DefiLlama), over a horizon (default 30 days). Shows the cost of staying put versus the best place (opportunity cost per day), the days of extra yield needed to pay for a move, and whether buying BOLD under par and redeeming it through the protocol would pay (BOLD's market price from DefiLlama, the protocol redemption fee, gas, and stated slippage). Information only: gas units are rough, yields and prices move, pool depth is not modelled, and the kit can prepare transactions only for Stability Pools, not third-party venues.",
+      inputSchema: schema({ amount: amount("BOLD amount to evaluate"), from: { type: "string", enum: ["wallet", ...BRANCH_IDS], description: "Where the BOLD is now. Default wallet." }, horizonDays: { type: "string", pattern: UINT, description: "Days to hold, 1 to 365. Default 30." }, slippageBps: { type: "string", pattern: UINT, description: "Assumed slippage buying BOLD, in basis points. Default 5." }, exitCostBps: { type: "string", pattern: UINT, description: "Assumed swap cost selling redeemed collateral, in basis points. Default 10." }, includeOutside: { type: "string", enum: ["true", "false"], description: "Include DefiLlama's third-party venues. Default true." }, blockNumber: blockProp }, ["amount"]),
+      run: (a, c) => analyzeBoldRoutes(need(c), parseUint(a.amount, "amount"), { ...opt(a), ...(a.from === undefined ? {} : { from: a.from as never }), ...(a.horizonDays === undefined ? {} : { horizonDays: Number(a.horizonDays) }), ...(a.slippageBps === undefined ? {} : { slippageBps: Number(a.slippageBps) }), ...(a.exitCostBps === undefined ? {} : { exitCostBps: Number(a.exitCostBps) }), ...(a.includeOutside === "false" ? { includeOutside: false } : {}) }) },
+    { name: "liquity_get_yield_overview", group: "read", sideEffects: "read", requiresClient: true,
+      description: "Where BOLD can earn: the estimated annual yield of each branch's Stability Pool (on-chain: 75% of the branch's Trove interest shared by pool depositors; excludes liquidation collateral gains and losses) plus BOLD-related yields on other venues from DefiLlama's free list. Outside venues are third-party data, not reviewed by this kit; no plan tool exists for them. All figures are estimates. Rates use 1e18 = 100%.",
+      inputSchema: schema({ includeOutside: { type: "string", enum: ["true", "false"], description: "Include DefiLlama's outside venues. Default true." }, blockNumber: blockProp }),
+      run: (a, c) => getYieldOverview(need(c), { ...opt(a), ...(a.includeOutside === "false" ? { external: false as const } : {}) }) },
+    { name: "liquity_get_position_advice", group: "read", sideEffects: "read", requiresClient: true,
+      description: "Personal yield and position intelligence for a wallet: idle BOLD, Stability Pool positions, Troves with their redemption-queue position, borrowing cost versus pool yield, and outside venues, summarised as plain-language observations with the plan tools that could act on each. Information only, not financial advice; estimates can be wrong. Reads several branches and scans sorted Trove lists, so it can take a while.",
+      inputSchema: schema({ owner: addressProp("Wallet to analyse"), includeOutside: { type: "string", enum: ["true", "false"], description: "Include DefiLlama's outside venues. Default true." }, blockNumber: blockProp }, ["owner"]),
+      run: (a, c) => getPositionAdvice(need(c), parseAddress(a.owner, "owner") as Address, { ...opt(a), ...(a.includeOutside === "false" ? { external: false as const } : {}) }) },
     { name: "liquity_get_trove_delegation", group: "read", sideEffects: "read", requiresClient: true,
       description: "Read who may act on a Trove besides its owner: the add manager (who may add collateral or repay; none set means anyone), the remove manager (may withdraw, borrow and close; funds go to the receiver), the interest-rate delegate (rate range and minimum change period) and any interest batch manager. Includes a plain-language description of each helper's powers.",
       inputSchema: schema({ branch: branchProp, troveId: uintProp("Trove NFT ID"), blockNumber: blockProp }, ["branch", "troveId"]),
@@ -364,3 +389,25 @@ function troveTools(base: { group: "plan"; sideEffects: "plan"; requiresClient: 
 }
 
 type Prop = { type: "string"; description?: string; enum?: readonly string[]; pattern?: string };
+
+/** Names of the unsigned plan tools, i.e. everything that may be sent to the wallet signer. */
+function planToolNames(): string[] { return planTools().filter((t) => t.group === "plan").map((t) => t.name); }
+
+function sendToWalletTool(): AgentTool {
+  return { name: "liquity_send_plan_to_wallet", group: "plan", sideEffects: "plan", requiresClient: false,
+    description: "Send a prepared plan to the user's local wallet signer, where they review the decoded transactions and approve each one in their own wallet pop-up. You do NOT pass transaction data: name one of the plan tools and give the same inputs you would give it; the signer runs the plan itself, re-checks it against the allowlist, and refuses anything that is not ready. Nothing is sent until the user presses Send on the signer page and approves in the wallet. Requires the signer to be running on the user's computer (npm run signer). Returns the decoded steps and tells the user to open the signer page.",
+    inputSchema: schema({ planTool: { type: "string", enum: planToolNames(), description: "Which plan tool to run." }, arguments: { type: "string", description: "The plan tool's inputs as a JSON object in a string, for example {\"branch\":\"WETH\",\"owner\":\"0x...\",\"troveId\":\"123\",\"amount\":\"1000000000000000000\"}." } }, ["planTool", "arguments"]),
+    async run(a) {
+      let input: unknown;
+      try { input = JSON.parse(String(a.arguments)); } catch { throw new LiquityAgentKitError("INVALID_INPUT", "arguments must be a JSON object in a string."); }
+      if (!input || typeof input !== "object" || Array.isArray(input)) throw new LiquityAgentKitError("INVALID_INPUT", "arguments must be a JSON object in a string.");
+      const cfg = readSignerConfig();
+      if (!cfg) throw new LiquityAgentKitError("UNSUPPORTED_CAPABILITY", "The wallet signer is not running on this computer. Ask the user to start it with `npm run signer` in the kit folder, open the page it prints, and connect their wallet.");
+      let res: Response;
+      try { res = await fetch(`http://127.0.0.1:${cfg.port}/api/queue`, { method: "POST", headers: { "content-type": "application/json", "x-signer-token": cfg.token }, body: JSON.stringify({ tool: a.planTool, arguments: input }), signal: AbortSignal.timeout(30_000) }); }
+      catch { throw new LiquityAgentKitError("UNSUPPORTED_CAPABILITY", "Could not reach the wallet signer. It may have stopped: ask the user to start it again with `npm run signer`."); }
+      const body = await res.json().catch(() => ({})) as { error?: string } & Record<string, unknown>;
+      if (!res.ok) throw new LiquityAgentKitError("INVALID_INPUT", `The signer did not queue it: ${body.error ?? res.status}`);
+      return { queued: true, plan: body, next: "Tell the user to open the signer page (the address printed when they started `npm run signer`), check each step, and press Send to wallet. Each step then appears as a pop-up in their wallet for approval." };
+    } };
+}

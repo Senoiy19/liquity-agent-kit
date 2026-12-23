@@ -1262,6 +1262,204 @@
       }
     },
     {
+      "name": "liquity_plan_redeem_bold",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Prepare (not send) a protocol redemption: swap BOLD for collateral at face value ($1 per BOLD minus a fee) through CollateralRegistry.redeemCollateral. The protocol takes collateral from the lowest-interest-rate Troves on every redeemable branch, split by unbacked debt. This is NOT closing or repaying the owner's own Trove (use liquity_plan_trove_close or liquity_plan_trove_repay for that). Shows the estimated fee and collateral received; maxFee defaults to the current fee plus 10%. No approval needed. Returns an UNSIGNED plan only: the target contract, encoded call data and a simulation. This kit never signs, sends or holds keys; the user must review and sign in their own wallet. Amounts are base units (1 BOLD or 1 LQTY = 1000000000000000000).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "The wallet that will sign and send the transaction (0x-prefixed, 20 bytes)."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "BOLD to redeem in base units (decimal string, 1e18 = 1 token), greater than zero."
+          },
+          "maxFee": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional cap on the redemption fee, 1e18 = 100%, between 0.5% and 100%. Default: current fee plus 10%."
+          },
+          "maxIterationsPerCollateral": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional: most Troves to draw from per branch, 1 to 50. Default 10."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "owner",
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_governance_reminders",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "What a wallet should do in Liquity V2 Governance this epoch, and by when: time left to add votes (new votes close 24 h before the epoch ends), unallocated LQTY, pending staking rewards, the protocol-incentivised-liquidity (PIL) budget accrued for initiatives, and problems with initiatives the wallet votes for (below threshold, eligible for unregistration, claimable BOLD). The Governance contract keeps no list of initiatives, so pass the initiative addresses to check (up to 25). Information only; the kit cannot prepare votes yet.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "Wallet address (0x-prefixed, 20 bytes)."
+          },
+          "initiatives": {
+            "type": "string",
+            "pattern": "^\\s*0x[0-9a-fA-F]{40}(\\s*,\\s*0x[0-9a-fA-F]{40})*\\s*$",
+            "description": "Initiative addresses to check (the voting site lists them): comma-separated 0x addresses (spaces after commas are fine), at most 25."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_analyze_bold_routes",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Compares where an amount of BOLD earns most after gas: holding, each branch's Stability Pool and third-party venues (DefiLlama), over a horizon (default 30 days). Shows the cost of staying put versus the best place (opportunity cost per day), the days of extra yield needed to pay for a move, and whether buying BOLD under par and redeeming it through the protocol would pay (BOLD's market price from DefiLlama, the protocol redemption fee, gas, and stated slippage). Information only: gas units are rough, yields and prices move, pool depth is not modelled, and the kit can prepare transactions only for Stability Pools, not third-party venues.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "BOLD amount to evaluate in base units (decimal string, 1e18 = 1 token), greater than zero."
+          },
+          "from": {
+            "type": "string",
+            "enum": [
+              "wallet",
+              "WETH",
+              "wstETH",
+              "rETH"
+            ],
+            "description": "Where the BOLD is now. Default wallet."
+          },
+          "horizonDays": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Days to hold, 1 to 365. Default 30."
+          },
+          "slippageBps": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Assumed slippage buying BOLD, in basis points. Default 5."
+          },
+          "exitCostBps": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Assumed swap cost selling redeemed collateral, in basis points. Default 10."
+          },
+          "includeOutside": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "Include DefiLlama's third-party venues. Default true."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "amount"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_yield_overview",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Where BOLD can earn: the estimated annual yield of each branch's Stability Pool (on-chain: 75% of the branch's Trove interest shared by pool depositors; excludes liquidation collateral gains and losses) plus BOLD-related yields on other venues from DefiLlama's free list. Outside venues are third-party data, not reviewed by this kit; no plan tool exists for them. All figures are estimates. Rates use 1e18 = 100%.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "includeOutside": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "Include DefiLlama's outside venues. Default true."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_get_position_advice",
+      "group": "read",
+      "sideEffect": "read",
+      "status": "implemented",
+      "requiresRpc": true,
+      "description": "Personal yield and position intelligence for a wallet: idle BOLD, Stability Pool positions, Troves with their redemption-queue position, borrowing cost versus pool yield, and outside venues, summarised as plain-language observations with the plan tools that could act on each. Information only, not financial advice; estimates can be wrong. Reads several branches and scans sorted Trove lists, so it can take a while.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]{40}$",
+            "description": "Wallet to analyse (0x-prefixed, 20 bytes)."
+          },
+          "includeOutside": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "Include DefiLlama's outside venues. Default true."
+          },
+          "blockNumber": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional block number (decimal string) to pin the read to. Defaults to the latest block."
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "liquity_get_trove_delegation",
       "group": "read",
       "sideEffect": "read",
@@ -1544,6 +1742,51 @@
         "required": [
           "branch",
           "troveId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "liquity_send_plan_to_wallet",
+      "group": "plan",
+      "sideEffect": "plan",
+      "status": "implemented",
+      "requiresRpc": false,
+      "description": "Send a prepared plan to the user's local wallet signer, where they review the decoded transactions and approve each one in their own wallet pop-up. You do NOT pass transaction data: name one of the plan tools and give the same inputs you would give it; the signer runs the plan itself, re-checks it against the allowlist, and refuses anything that is not ready. Nothing is sent until the user presses Send on the signer page and approves in the wallet. Requires the signer to be running on the user's computer (npm run signer). Returns the decoded steps and tells the user to open the signer page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "planTool": {
+            "type": "string",
+            "enum": [
+              "liquity_plan_stability_pool_deposit",
+              "liquity_plan_stability_pool_withdraw",
+              "liquity_plan_stability_pool_claim",
+              "liquity_plan_lqty_stake",
+              "liquity_plan_lqty_unstake",
+              "liquity_plan_trove_open",
+              "liquity_plan_trove_add_collateral",
+              "liquity_plan_trove_withdraw_collateral",
+              "liquity_plan_trove_borrow",
+              "liquity_plan_trove_repay",
+              "liquity_plan_trove_change_rate",
+              "liquity_plan_trove_close",
+              "liquity_plan_redeem_bold",
+              "liquity_plan_trove_set_add_manager",
+              "liquity_plan_trove_set_remove_manager",
+              "liquity_plan_trove_set_rate_delegate",
+              "liquity_plan_trove_revoke_helpers"
+            ],
+            "description": "Which plan tool to run."
+          },
+          "arguments": {
+            "type": "string",
+            "description": "The plan tool's inputs as a JSON object in a string, for example {\"branch\":\"WETH\",\"owner\":\"0x...\",\"troveId\":\"123\",\"amount\":\"1000000000000000000\"}."
+          }
+        },
+        "required": [
+          "planTool",
+          "arguments"
         ],
         "additionalProperties": false
       }

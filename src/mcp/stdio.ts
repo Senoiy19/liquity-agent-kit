@@ -7,8 +7,10 @@
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createLiquityClient } from "../evm/client.js";
+import { configureExternalYields, defaultYieldCachePath } from "../evm/external-yields.js";
 import { createLiquityMcpServer, exposedTools } from "./server.js";
 
+configureExternalYields({ diskCache: defaultYieldCachePath() });
 const rpcUrl = process.env.ETH_RPC_URL;
 const client = rpcUrl ? createLiquityClient({ rpcUrl }) : undefined;
 const server = createLiquityMcpServer(client ? { client } : {});

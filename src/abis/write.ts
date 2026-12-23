@@ -42,3 +42,8 @@ export const borrowerOperationsWriteAbi = [
   { type: "function", name: "removeInterestIndividualDelegate", stateMutability: "nonpayable", inputs: [{ name: "_troveId", type: "uint256" }], outputs: [] },
   { type: "function", name: "closeTrove", stateMutability: "nonpayable", inputs: [{ name: "_troveId", type: "uint256" }], outputs: [] }
 ] as const;
+
+/** CollateralRegistry.redeemCollateral: burns the caller's BOLD and sends back collateral from the lowest-rate Troves of every redeemable branch. No approval is needed. */
+export const collateralRegistryWriteAbi = [
+  { type: "function", name: "redeemCollateral", stateMutability: "nonpayable", inputs: [{ name: "_boldAmount", type: "uint256" }, { name: "_maxIterationsPerCollateral", type: "uint256" }, { name: "_maxFeePercentage", type: "uint256" }], outputs: [] }
+] as const;

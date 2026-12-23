@@ -306,7 +306,7 @@ export type SimulationStatus = "ok" | "reverted" | "blocked" | "skipped";
 export interface PlanStep {
   order: number;
   label: string;
-  contract: "StabilityPool" | "Governance" | "LQTY" | "BorrowerOperations" | "CollateralToken";
+  contract: "StabilityPool" | "Governance" | "LQTY" | "BorrowerOperations" | "CollateralToken" | "CollateralRegistry";
   /** Target contract. Always one of the kit's fixed, verified addresses; never taken from user input. */
   to: Address;
   functionName: string;

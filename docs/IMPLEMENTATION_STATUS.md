@@ -1,4 +1,12 @@
-# Implementation and verification status (v0.8.0, unreleased)
+# Implementation and verification status (v0.10.0, unreleased)
+
+## v0.10.0: Trove watcher
+
+`npm run watch` (`src/watcher/`, `scripts/watch.ts`). Verified by 12 mock-chain tests (alert transitions, reminders, failure handling, caps, cooldown, practice vs live, config parsing). **Not yet run live over time and notifiers not yet tried with real ntfy/Telegram.**
+
+## v0.9.0: wallet signer
+
+`npm run signer`, `src/signer/*` and `liquity_send_plan_to_wallet`. Verified by 12 server tests on the mock chain (queue rules, token/Host/CSP, ordered steps, re-simulation, mined-transaction comparison) and one real-browser run with a stand-in `window.ethereum`. **Not yet verified with a real wallet extension.**
 
 ## v0.7.0 and v0.8.0: open-Trove and helper-wallet plans
 

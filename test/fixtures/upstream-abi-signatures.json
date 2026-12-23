@@ -71,8 +71,13 @@
   "multiTroveGetterAbi": {
    "getMultipleSortedTroves": "getMultipleSortedTroves(uint256,int256,uint256)->((uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,address,uint256,uint256,uint256)[])|view"
   },
+  "collateralRegistryWriteAbi": {
+   "redeemCollateral": "redeemCollateral(uint256,uint256,uint256)->()|nonpayable"
+  },
   "collateralRegistryReadAbi": {
    "totalCollaterals": "totalCollaterals()->(uint256)|view",
+   "getRedemptionRateForRedeemedAmount": "getRedemptionRateForRedeemedAmount(uint256)->(uint256)|view",
+   "getEffectiveRedemptionFeeInBold": "getEffectiveRedemptionFeeInBold(uint256)->(uint256)|view",
    "getToken": "getToken(uint256)->(address)|view"
   }
  }
