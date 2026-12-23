@@ -1,6 +1,6 @@
 {
   "name": "liquity-agent-kit",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "private": true,
   "description": "TypeScript integration toolkit for Liquity V2 agents: free-tier reads and unsigned transaction plans (never signs)",
   "license": "MIT",

@@ -648,7 +648,7 @@ export async function planRedeemBold(client: PublicClient, owner: Address, amoun
       `BOLD in wallet: ${fmt(balance)}. No approval is needed: the redemption burns your BOLD directly.`], pre, {});
   warnings.push("The split, fee and amounts received are estimates: other redemptions or price moves before your transaction is mined change them. The contract's own checks decide.",
     `At most ${iterations} Troves are drawn per branch. If that is not enough to cover the amount, the rest of your BOLD is simply not redeemed and stays in your wallet.`,
-    "Redemption pays face value: $1 of collateral per BOLD minus the fee. If BOLD trades above $1 on the market, selling it may give more; below $1 this is usually the better route. This kit does not know the market price.",
+    "Redemption pays face value: $1 of collateral per BOLD minus the fee. If BOLD trades above $1 on the market, selling it may give more; below $1 this is usually the better route. Use liquity_analyze_bold_routes to compare the market price with this route after fees and gas.",
     "Redemptions are taken from the lowest-interest-rate Troves, which lose that collateral and debt (they are not liquidated). That is how the protocol holds BOLD at its peg.");
   return { data: plan, provenance: provenanceFor(pin, [registry, bold]), warnings };
 }

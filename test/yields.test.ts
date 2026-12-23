@@ -16,6 +16,7 @@ const llama = { status: "success", data: [
   { chain: "Ethereum", project: "curve-dex", symbol: "BOLD-USDC", pool: "p3", tvlUsd: 800_000, apy: 4, apyBase: 4, apyReward: 0 },
   { chain: "Base", project: "liquity-v2", symbol: "BOLD", pool: "x", tvlUsd: 1, apy: 1 },
   { chain: "Ethereum", project: "aave-v3", symbol: "USDC", pool: "y", tvlUsd: 9e9, apy: 3 },
+  { chain: "Ethereum", project: "aero-slipstream", symbol: "BOLD-USDC", pool: "base-only", tvlUsd: 160_000, apy: 1.2, apyReward: 1.2 },
   { chain: "Ethereum", project: "evil\u0000<script>", symbol: "BOLD", pool: "z", tvlUsd: "NaN", apy: Infinity }
 ] };
 const okFetch = (body: unknown = llama, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;

@@ -23,7 +23,7 @@ export function exposedTools(client: PublicClient | undefined, exclude: readonly
 /** MCP server over the shared tool definitions. Same validation, same error codes and same JSON-safe output as executeTool. */
 export function createLiquityMcpServer(options: McpServerOptions = {}): Server {
   const server = new Server(
-    { name: "liquity-agent-kit", version: options.version ?? "0.16.1" },
+    { name: "liquity-agent-kit", version: options.version ?? "0.16.2" },
     { capabilities: { tools: {} } }
   );
 

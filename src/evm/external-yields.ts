@@ -51,6 +51,8 @@ export function parseDefiLlamaPools(raw: unknown): ExternalYield[] {
     if (!p || p.chain !== "Ethereum") continue;
     const project = text(p.project), symbol = text(p.symbol);
     if (/^liquity-v[12]$/i.test(project)) continue;
+    // Venues that exist only on other chains (Aerodrome is Base, Velodrome is Optimism) are sometimes listed under Ethereum; they cannot be used with an Ethereum wallet.
+    if (/^(aero|aerodrome|velodrome)/i.test(project)) continue;
     if (!(/(^|[^a-z])bold([^a-z]|$)/i.test(symbol) || /sbold/i.test(symbol))) continue;
     const apy = num(p.apy), base = num(p.apyBase), reward = num(p.apyReward);
     if (apy === null || apy <= 0) continue;

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.2
+
+- Verified through Claude Desktop on mainnet: route analysis, yield overview, governance reminders and the redeem plan preview.
+- Fix: Aerodrome and Velodrome pools (Base and Optimism only) are dropped from the outside-venue list even when DefiLlama files them under Ethereum.
+- Fix: the redeem plan warning no longer says the kit does not know the market price; it points to `liquity_analyze_bold_routes`.
+
 ## 0.16.1
 
 - Verified live on mainnet: BOLD price, redemption fee, gas, ETH price and yields all came back. Route analysis now also reports `bestActionable` and `opportunityCostActionableUsdPerDay`, because the top-ranked option is often a third-party pool the kit cannot act on.

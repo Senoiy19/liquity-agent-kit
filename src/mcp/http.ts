@@ -50,7 +50,7 @@ export class RateLimiter {
 export async function startHttpMcp(o: HttpMcpOptions): Promise<HttpMcpHandle> {
   const now = o.now ?? Date.now, limiter = new RateLimiter(o.ratePerMinute ?? 60, now), maxConcurrent = o.maxConcurrent ?? 8;
   const cache = new Map<string, { at: number; outcome: ToolOutcome }>(), inflight = { n: 0 };
-  const version = o.version ?? "0.16.1", maxBody = o.maxBodyBytes ?? 256 * 1024;
+  const version = o.version ?? "0.16.2", maxBody = o.maxBodyBytes ?? 256 * 1024;
   const tools = exposedTools(o.client, PUBLIC_EXCLUDED_TOOLS);
 
   /** The per-request runner. `clientKey` is the caller's address (never logged or returned). */
